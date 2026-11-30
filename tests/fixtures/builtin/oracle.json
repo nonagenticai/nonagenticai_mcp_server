@@ -16,6 +16,8 @@
    "legal_uokik_document",
    "legal_uokik_search",
    "legal_vat_whitelist",
+   "research_literature_record",
+   "research_literature_search",
    "research_stats_confidence_interval",
    "research_stats_meta_analysis",
    "research_stats_trend",
@@ -62,6 +64,8 @@
    "order_get_payments",
    "order_issue_refund",
    "procedures_get_procedure",
+   "research_literature_record",
+   "research_literature_search",
    "research_stats_confidence_interval",
    "research_stats_meta_analysis",
    "research_stats_trend",
@@ -1766,6 +1770,103 @@
     "type": "object"
    },
    "name": "procedures_get_procedure"
+  },
+  {
+   "description": "One literature record by the `id` research_literature_search returned: title, authors\n(with affiliations), year, venue, upstream ids, canonical url and the full abstract.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "research_literature_record"
+  },
+  {
+   "description": "Search scientific literature (PubMed, Europe PMC, Crossref, Semantic Scholar, arXiv, ...)\nin one federated query. Each item has a stable `id` for research_literature_record, upstream\nids (doi, pmid), a canonical `url` and the abstract. Default sources: all the engine has\nenabled; `sources_failed` lists any that errored or are not available. Can take ~10-60 s.\nAbstracts are capped (default 1500 chars) to keep the result small; quote from\nresearch_literature_record, which returns the full abstract.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "abstract_max_chars": {
+      "default": 1500,
+      "type": "integer"
+     },
+     "max_results_per_source": {
+      "default": 3,
+      "type": "integer"
+     },
+     "open_access_only": {
+      "default": false,
+      "type": "boolean"
+     },
+     "query": {
+      "type": "string"
+     },
+     "sort_by": {
+      "default": "relevance",
+      "enum": [
+       "relevance",
+       "citation_count",
+       "year"
+      ],
+      "type": "string"
+     },
+     "sources": {
+      "anyOf": [
+       {
+        "items": {
+         "enum": [
+          "pubmed",
+          "europe_pmc",
+          "crossref",
+          "semantic_scholar",
+          "arxiv",
+          "openlibrary"
+         ],
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "year_max": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "year_min": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "name": "research_literature_search"
   },
   {
    "description": "Mean of 2+ values with its confidence interval (normal approximation, or percentile\nbootstrap with n_bootstrap resamples, 100-100000).",

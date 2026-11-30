@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::builtin::legal::{PublicClient, RequestOptions, python_str, truthy};
+use crate::builtin::legal::{PublicClient, RequestOptions};
 use crate::builtin::provider::BuiltinProvider;
 
 /// scientific-processor's meta-analysis cap (`MAX_STUDIES`).
@@ -275,42 +275,6 @@ fn invalid_strings(field: &str, allowed: &[&str]) -> String {
     )
 }
 
-/// The reference's `list(dict.fromkeys(values))`: first occurrence wins.
-pub fn dedupe(values: Vec<String>) -> Vec<String> {
-    let mut seen = Vec::with_capacity(values.len());
-    for value in values {
-        if !seen.contains(&value) {
-            seen.push(value);
-        }
-    }
-    seen
-}
-
-// ── JSON helpers, with the reference's Python value semantics ───────────────────────────────
-
-/// The reference's `(raw.get("external_ids") or {})` stringified map: only truthy values, each
-/// rendered with Python's `str`.
-pub fn external_ids(value: &Value) -> Map<String, Value> {
-    let mut out = Map::new();
-    if let Value::Object(fields) = value {
-        for (key, value) in fields {
-            if truthy(value) {
-                out.insert(key.clone(), Value::String(python_str(value)));
-            }
-        }
-    }
-    out
-}
-
-/// The reference's `a or b`: the first value when Python-truthy, else the second.
-pub fn or_value(first: &Value, second: &Value) -> Value {
-    if truthy(first) {
-        first.clone()
-    } else {
-        second.clone()
-    }
-}
-
 /// Register the research family: the reference's `mount_research`, now the statistics tools only.
 pub fn register(provider: &mut BuiltinProvider) {
     stats::register(provider);
@@ -362,17 +326,5 @@ mod tests {
         assert_eq!(integer_value(&Value::from(3)), Some(3));
         assert_eq!(integer_value(&Value::from(1.5)), None);
         assert_eq!(integer_value(&Value::from("1")), None);
-    }
-
-    #[test]
-    fn dedupe_keeps_the_first_occurrence() {
-        assert_eq!(
-            dedupe(vec![
-                "pubmed".to_owned(),
-                "arxiv".to_owned(),
-                "pubmed".to_owned()
-            ]),
-            ["pubmed", "arxiv"]
-        );
     }
 }
