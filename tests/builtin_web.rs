@@ -22,7 +22,10 @@ use serde_json::{Map, Value, json};
 use mcp_server_rs::builtin::BuiltinProvider;
 use mcp_server_rs::builtin::legal::{PublicClient, USER_AGENT};
 use mcp_server_rs::builtin::scope::{BuiltinCaller, CallerKind};
-use mcp_server_rs::builtin::web::{self, scrape::Clients};
+use mcp_server_rs::builtin::web::{
+    self,
+    scrape::{Clients, WEB_USER_AGENT},
+};
 
 // ── a loopback webscraper that records every request ───────────────────────────────────────
 
@@ -310,7 +313,12 @@ async fn scrape_calls_the_webscraper_and_maps_the_answer() {
     assert_eq!(request.path, "/api/scrape/url");
     assert_eq!(
         json_body(&request),
-        json!({"url": "https://example.com/a", "scraper_type": "auto", "timeout": 30.0})
+        json!({
+            "url": "https://example.com/a",
+            "scraper_type": "auto",
+            "timeout": 30.0,
+            "user_agent": WEB_USER_AGENT,
+        })
     );
     assert_eq!(header(&request, "user-agent"), Some(USER_AGENT));
     assert_eq!(header(&request, "x-tenant-id"), None);
@@ -324,6 +332,20 @@ async fn scrape_calls_the_webscraper_and_maps_the_answer() {
             "truncated": false,
         })
     );
+}
+
+#[tokio::test]
+async fn scrape_sends_a_descriptive_user_agent_to_the_target() {
+    let (base, stub) = local_server().await;
+    stub.json("POST", "/api/scrape/url", StatusCode::OK, scraped());
+    let clients = clients_for(&base).with_resolved(vec![public_address()]);
+    web::scrape::scrape(&clients, &args(json!({"url": "https://example.com/a"})))
+        .await
+        .expect("a scrape");
+    let request = only(&stub);
+    let body = json_body(&request);
+    assert_eq!(body["user_agent"], WEB_USER_AGENT);
+    assert_eq!(body["url"], "https://example.com/a");
 }
 
 #[tokio::test]
