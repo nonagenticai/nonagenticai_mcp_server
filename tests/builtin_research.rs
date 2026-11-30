@@ -1,12 +1,11 @@
-//! The research builtin family: the 5 wire tools, their exact upstream calls, parsing and error
+//! The research builtin family: the 3 wire tools, their exact upstream calls, parsing and error
 //! mapping, over loopback stubs.
 //!
 //! Every test starts a real axum server on `127.0.0.1:0` and records what the client actually
 //! put on the wire (method, path, query, headers, body). The expected descriptions and input
 //! schemas are the reference's own `tools/list` output (FastMCP 4.1.4 on the archive's
-//! `src/builtin/research/`); fixtures are trimmed copies of the archive's recorded real answers
-//! (`tests/test_research_tools.py`), and the statistics expectations are computed from the
-//! reference service's own formulas (stated at each helper).
+//! `src/builtin/research/`), and the statistics expectations are computed from the reference
+//! service's own formulas (stated at each helper).
 //!
 //! The three statistics tools perform no arithmetic here: the reference forwards them to
 //! scientific-processor, and so does this port. Their tests therefore build the upstream answer
@@ -25,10 +24,8 @@ use axum::routing::any;
 use serde_json::{Map, Value, json};
 
 use mcp_server_rs::builtin::BuiltinProvider;
-use mcp_server_rs::builtin::legal::{PublicClient, USER_AGENT};
-use mcp_server_rs::builtin::research::{
-    self, Clients, Service, client_from_lookup, finite, literature, stats,
-};
+use mcp_server_rs::builtin::legal::PublicClient;
+use mcp_server_rs::builtin::research::{self, Clients, Service, client_from_lookup, finite, stats};
 use mcp_server_rs::builtin::scope::{BuiltinCaller, CallerKind};
 
 // ── a loopback upstream that routes by (method, path) and records every request ─────────────
@@ -52,8 +49,6 @@ struct Reply {
 
 #[derive(Clone, Debug)]
 struct Recorded {
-    method: String,
-    path: String,
     headers: HashMap<String, String>,
     body: Vec<u8>,
 }
@@ -80,34 +75,6 @@ impl Stub {
             status,
             serde_json::to_vec(&body).expect("a JSON reply"),
         );
-    }
-
-    fn text(&self, method: &str, path: &str, status: StatusCode, body: &str) {
-        self.routes
-            .lock()
-            .expect("an unpoisoned stub")
-            .entry((method.to_owned(), path.to_owned()))
-            .or_default()
-            .push_back(Reply {
-                status,
-                body: body.as_bytes().to_vec(),
-                content_type: Some("text/html; charset=utf-8"),
-                delay: None,
-            });
-    }
-
-    fn slow_json(&self, method: &str, path: &str, body: Value, delay: Duration) {
-        self.routes
-            .lock()
-            .expect("an unpoisoned stub")
-            .entry((method.to_owned(), path.to_owned()))
-            .or_default()
-            .push_back(Reply {
-                status: StatusCode::OK,
-                body: serde_json::to_vec(&body).expect("a JSON reply"),
-                content_type: Some("application/json"),
-                delay: Some(delay),
-            });
     }
 
     fn requests(&self) -> Vec<Recorded> {
@@ -154,12 +121,7 @@ async fn handle(State(stub): State<Stub>, request: Request) -> Response {
     stub.requests
         .lock()
         .expect("an unpoisoned stub")
-        .push(Recorded {
-            method: parts.method.as_str().to_owned(),
-            path: parts.uri.path().to_owned(),
-            headers,
-            body,
-        });
+        .push(Recorded { headers, body });
     let reply = stub
         .routes
         .lock()
@@ -245,69 +207,6 @@ fn licence_caller() -> BuiltinCaller {
         license_id: None,
         strata_token: None,
     }
-}
-
-// ── the reference fixtures ─────────────────────────────────────────────────────────────────
-
-const PAPER_ID: &str = "01a1673c-78ed-74c8-b7a1-1bf043ceb236";
-
-fn search_answer() -> Value {
-    json!({
-        "session_id": null,
-        "query": "probiotics antibiotic associated diarrhea",
-        "total_results": 2,
-        "results": [
-            {
-                "id": PAPER_ID,
-                "external_ids": {"pmid": "42898607", "doi": "10.5187/jast.2600114"},
-                "title": "A multi-omics characterization of the gut microbiota of weaned piglets.",
-                "authors": [{"name": "Nae-Ho Park", "external_ids": {}}, "Minho Song"],
-                "year": 2026,
-                "abstract": "Weaning is a critical developmental stage in piglets.",
-                "source": "pubmed",
-                "citation_count": null,
-                "venue": "J Anim Sci Technol",
-                "is_open_access": null,
-                "pdf_url": null,
-                "relevance_rank": 0,
-            },
-            {
-                "id": "01a1673c-78ed-74c8-b7a1-1bf043ceb237",
-                "external_ids": {"arxiv_id": "2401.00001"},
-                "title": "Second",
-                "authors": [],
-                "year": 2024,
-                "abstract": "<jats:p>Probiotics <jats:italic>reduce</jats:italic> risk.</jats:p>",
-                "source": "arxiv",
-                "pdf_url": "https://arxiv.org/pdf/2401.00001",
-            },
-        ],
-        "sources_queried": ["pubmed", "arxiv"],
-        "sources_failed": ["openalex"],
-        "per_source_counts": {"pubmed": 1, "arxiv": 1},
-        "raw_total": 2,
-        "deduped_total": 2,
-    })
-}
-
-fn paper_answer() -> Value {
-    json!({
-        "id": PAPER_ID,
-        "title": "A multi-omics characterization of the gut microbiota of weaned piglets.",
-        "abstract": "Weaning is a critical developmental stage in piglets. Six piglets were assigned.",
-        "year": 2026,
-        "venue": "J Anim Sci Technol",
-        "external_ids": {"pmid": "42898607", "doi": "10.5187/jast.2600114"},
-        "citation_count": 0,
-        "is_open_access": true,
-        "pdf_url": null,
-        "metadata": {},
-        "authors": [
-            {"name": "Nae-Ho Park", "affiliation": "Chungnam National University", "h_index": null}
-        ],
-        "created_at": "2026-10-23T05:29:38Z",
-        "updated_at": "2026-10-23T05:29:38Z",
-    })
 }
 
 // ── the reference statistics formulas (scientific-processor src/services/stats_service.py) ──
@@ -502,66 +401,6 @@ fn normal_cdf(value: f64) -> f64 {
 fn contract() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         (
-            "research_literature_record",
-            "One literature record by the `id` research_literature_search returned: title, authors\n\
-             (with affiliations), year, venue, upstream ids, canonical url and the full abstract.",
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {"id": {"type": "string"}},
-                "required": ["id"],
-            }),
-        ),
-        (
-            "research_literature_search",
-            "Search scientific literature (PubMed, Europe PMC, Crossref, Semantic Scholar, arXiv, ...)\n\
-             in one federated query. Each item has a stable `id` for research_literature_record, upstream\n\
-             ids (doi, pmid), a canonical `url` and the abstract. Default sources: all the engine has\n\
-             enabled; `sources_failed` lists any that errored or are not available. Can take ~10-60 s.\n\
-             Abstracts are capped (default 1500 chars) to keep the result small; quote from\n\
-             research_literature_record, which returns the full abstract.",
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "query": {"type": "string"},
-                    "sources": {
-                        "anyOf": [
-                            {
-                                "items": {
-                                    "enum": [
-                                        "pubmed", "europe_pmc", "crossref",
-                                        "semantic_scholar", "arxiv", "openlibrary"
-                                    ],
-                                    "type": "string",
-                                },
-                                "type": "array",
-                            },
-                            {"type": "null"},
-                        ],
-                        "default": null,
-                    },
-                    "max_results_per_source": {"default": 3, "type": "integer"},
-                    "year_min": {
-                        "anyOf": [{"type": "integer"}, {"type": "null"}],
-                        "default": null,
-                    },
-                    "year_max": {
-                        "anyOf": [{"type": "integer"}, {"type": "null"}],
-                        "default": null,
-                    },
-                    "open_access_only": {"default": false, "type": "boolean"},
-                    "sort_by": {
-                        "default": "relevance",
-                        "enum": ["relevance", "citation_count", "year"],
-                        "type": "string",
-                    },
-                    "abstract_max_chars": {"default": 1500, "type": "integer"},
-                },
-                "required": ["query"],
-            }),
-        ),
-        (
             "research_stats_confidence_interval",
             "Mean of 2+ values with its confidence interval (normal approximation, or percentile\n\
              bootstrap with n_bootstrap resamples, 100-100000).",
@@ -645,7 +484,7 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
 }
 
 #[test]
-fn the_registry_is_exactly_the_five_tool_contract() {
+fn the_registry_is_exactly_the_three_tool_contract() {
     let mut provider = BuiltinProvider::new();
     research::register(&mut provider);
 
@@ -654,14 +493,12 @@ fn the_registry_is_exactly_the_five_tool_contract() {
     assert_eq!(
         tools.len(),
         expected.len(),
-        "the research contract is 5 tools"
+        "the research contract is 3 tools"
     );
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(
         names,
         [
-            "research_literature_record",
-            "research_literature_search",
             "research_stats_confidence_interval",
             "research_stats_meta_analysis",
             "research_stats_trend",
@@ -681,362 +518,8 @@ fn the_registry_is_exactly_the_five_tool_contract() {
     }
 
     // The family is granted to the researcher and to a care-bus licence, and to nobody else.
-    assert_eq!(provider.list(&licence_caller()).len(), 5);
+    assert_eq!(provider.list(&licence_caller()).len(), 3);
     assert!(provider.list(&executor()).is_empty());
-}
-
-// ── literature ─────────────────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn literature_search_sends_the_engine_request_and_maps_items() {
-    let (base, stub) = local_server().await;
-    stub.json("POST", "/api/search", StatusCode::OK, search_answer());
-    let clients = clients_for(Service::DiscoveryEngine, &base);
-
-    let out = literature::search(
-        &clients,
-        &args(json!({
-            "query": "  probiotics antibiotic associated diarrhea ",
-            "sources": ["pubmed", "arxiv", "pubmed"],
-            "max_results_per_source": 500,
-            "year_min": 2020,
-            "sort_by": "year",
-        })),
-    )
-    .await
-    .expect("a search");
-
-    let request = only(&stub);
-    assert_eq!(request.method, "POST");
-    assert_eq!(request.path, "/api/search");
-    assert_eq!(
-        json_body(&request),
-        json!({
-            "query": "probiotics antibiotic associated diarrhea",
-            "sources": {"year_min": 2020, "sources": ["pubmed", "arxiv"]},
-            "max_results_per_source": 20,
-            "open_access_only": false,
-            "sort_by": "year",
-        })
-    );
-    assert_eq!(header(&request, "user-agent"), Some(USER_AGENT));
-    assert_eq!(header(&request, "x-tenant-id"), None);
-    assert_eq!(header(&request, "accept"), Some("application/json"));
-
-    assert_eq!(out["query"], "probiotics antibiotic associated diarrhea");
-    assert_eq!(out["total"], 2);
-    assert_eq!(out["sources_queried"], json!(["pubmed", "arxiv"]));
-    assert_eq!(out["sources_failed"], json!(["openalex"]));
-    let items = out["items"].as_array().expect("items");
-    assert_eq!(items.len(), 2);
-    assert_eq!(
-        items[0],
-        json!({
-            "id": PAPER_ID,
-            "title": "A multi-omics characterization of the gut microbiota of weaned piglets.",
-            "authors": ["Nae-Ho Park", "Minho Song"],
-            "year": 2026,
-            "venue": "J Anim Sci Technol",
-            "doi": "10.5187/jast.2600114",
-            "pmid": "42898607",
-            "external_ids": {"pmid": "42898607", "doi": "10.5187/jast.2600114"},
-            "url": "https://doi.org/10.5187/jast.2600114",
-            "pdf_url": null,
-            "source": "pubmed",
-            "citation_count": null,
-            "abstract": "Weaning is a critical developmental stage in piglets.",
-            "abstract_truncated": false,
-        })
-    );
-    assert_eq!(items[1]["url"], "https://arxiv.org/abs/2401.00001");
-    assert_eq!(items[1]["abstract"], "Probiotics reduce risk.");
-}
-
-#[tokio::test]
-async fn literature_search_omits_sources_and_truncates_abstracts() {
-    let (base, stub) = local_server().await;
-    let mut answer = search_answer();
-    answer["results"] = json!([{
-        "id": PAPER_ID,
-        "title": "Long",
-        "authors": [],
-        "abstract": "x".repeat(1000),
-    }]);
-    stub.json("POST", "/api/search", StatusCode::OK, answer);
-    let clients = clients_for(Service::DiscoveryEngine, &base);
-
-    let out = literature::search(
-        &clients,
-        &args(json!({"query": "q", "abstract_max_chars": 10})),
-    )
-    .await
-    .expect("a search");
-    let request = only(&stub);
-    assert_eq!(json_body(&request)["sources"], json!({}));
-    assert_eq!(json_body(&request)["max_results_per_source"], 3);
-    let items = out["items"].as_array().expect("items");
-    let item = &items[0];
-    assert_eq!(item["abstract"].as_str().unwrap().chars().count(), 200);
-    assert_eq!(item["abstract_truncated"], Value::Bool(true));
-}
-
-#[tokio::test]
-async fn literature_search_sends_the_licence_token_when_configured() {
-    let (base, stub) = local_server().await;
-    stub.json("POST", "/api/search", StatusCode::OK, search_answer());
-    let clients = clients_for(Service::DiscoveryEngine, &base)
-        .with_token(Service::DiscoveryEngine, Some("lic-de".to_owned()));
-    literature::search(&clients, &args(json!({"query": "q"})))
-        .await
-        .expect("a search");
-    assert_eq!(header(&only(&stub), "x-tenant-id"), Some("Bearer lic-de"));
-}
-
-#[tokio::test]
-async fn literature_search_rejects_bad_arguments_without_calling() {
-    let (base, stub) = local_server().await;
-    let clients = clients_for(Service::DiscoveryEngine, &base);
-    let long = "x".repeat(1001);
-    let cases = [
-        (
-            json!({"query": "  "}),
-            "[permanent] query must be 1-1000 chars",
-        ),
-        (
-            json!({"query": long}),
-            "[permanent] query must be 1-1000 chars",
-        ),
-        (
-            json!({"query": "q", "year_min": 99}),
-            "[permanent] invalid year_min: expected a year 1000-2100",
-        ),
-        (
-            json!({"query": "q", "year_min": 2020, "year_max": 2010}),
-            "[permanent] year_min is after year_max",
-        ),
-        (
-            json!({"query": "q", "sources": ["google"]}),
-            "[permanent] invalid sources: expected an array of",
-        ),
-    ];
-    for (arguments, message) in cases {
-        let error = literature::search(&clients, &args(arguments.clone()))
-            .await
-            .expect_err("a refusal");
-        assert!(error.starts_with(message), "{arguments}: {error}");
-    }
-    assert!(stub.requests().is_empty(), "no request leaves on a refusal");
-}
-
-#[tokio::test]
-async fn literature_search_unknown_source_is_refused_by_the_schema() {
-    let mut provider = BuiltinProvider::new();
-    research::register(&mut provider);
-    let result = provider
-        .call(
-            &researcher(),
-            "research_literature_search",
-            args(json!({"query": "q", "sources": ["google"]})),
-        )
-        .await;
-    assert_eq!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    assert!(text.starts_with("invalid arguments: "), "{text}");
-}
-
-#[tokio::test]
-async fn literature_search_reads_the_pmid_semantic_scholar_stores_as_pubmed_id() {
-    let (base, stub) = local_server().await;
-    let mut answer = search_answer();
-    answer["results"] = json!([{
-        "id": PAPER_ID,
-        "external_ids": {"pubmed_id": "123456"},
-        "authors": [],
-    }]);
-    stub.json("POST", "/api/search", StatusCode::OK, answer);
-    let clients = clients_for(Service::DiscoveryEngine, &base);
-    let out = literature::search(&clients, &args(json!({"query": "q"})))
-        .await
-        .expect("a search");
-    assert_eq!(out["items"][0]["pmid"], "123456");
-    assert_eq!(
-        out["items"][0]["url"],
-        "https://pubmed.ncbi.nlm.nih.gov/123456/"
-    );
-}
-
-#[tokio::test]
-async fn literature_search_maps_the_upstream_error_classes() {
-    let (base, stub) = local_server().await;
-    stub.json(
-        "POST",
-        "/api/search",
-        StatusCode::SERVICE_UNAVAILABLE,
-        json!({"message": "down"}),
-    );
-    stub.json(
-        "POST",
-        "/api/search",
-        StatusCode::UNPROCESSABLE_ENTITY,
-        json!({"detail": "bad"}),
-    );
-    stub.json(
-        "POST",
-        "/api/search",
-        StatusCode::UNAUTHORIZED,
-        json!({"message": "Authentication required"}),
-    );
-    let clients = clients_for(Service::DiscoveryEngine, &base);
-    let arguments = args(json!({"query": "q"}));
-
-    let error = literature::search(&clients, &arguments)
-        .await
-        .expect_err("a 503");
-    assert!(
-        error.starts_with("[retryable] 503 from POST /api/search: "),
-        "{error}"
-    );
-    let error = literature::search(&clients, &arguments)
-        .await
-        .expect_err("a 422");
-    assert!(
-        error.starts_with("[permanent] 422 from POST /api/search: "),
-        "{error}"
-    );
-    let error = literature::search(&clients, &arguments)
-        .await
-        .expect_err("a 401");
-    assert!(
-        error.starts_with("[permanent] 401 from POST /api/search: ")
-            && error.contains("Authentication required"),
-        "{error}"
-    );
-}
-
-#[tokio::test]
-async fn literature_search_timeout_and_non_json_are_retryable() {
-    let (base, stub) = local_server().await;
-    stub.slow_json(
-        "POST",
-        "/api/search",
-        search_answer(),
-        Duration::from_millis(300),
-    );
-    let clients = Clients::default()
-        .with(
-            Service::DiscoveryEngine,
-            PublicClient::new(&base, Duration::from_millis(50), Duration::ZERO, None),
-        )
-        .with_token(Service::DiscoveryEngine, None);
-    let error = literature::search(&clients, &args(json!({"query": "q"})))
-        .await
-        .expect_err("a timeout");
-    assert!(error.starts_with("[retryable] timeout after"), "{error}");
-
-    let (base, stub) = local_server().await;
-    stub.text("POST", "/api/search", StatusCode::OK, "<html>");
-    let clients = clients_for(Service::DiscoveryEngine, &base);
-    let error = literature::search(&clients, &args(json!({"query": "q"})))
-        .await
-        .expect_err("a non-JSON answer");
-    assert_eq!(error, "[retryable] non-JSON answer from POST /api/search");
-}
-
-#[tokio::test]
-async fn literature_record_maps_the_paper() {
-    let (base, stub) = local_server().await;
-    stub.json(
-        "GET",
-        &format!("/api/papers/{PAPER_ID}"),
-        StatusCode::OK,
-        paper_answer(),
-    );
-    let clients = clients_for(Service::DiscoveryEngine, &base);
-
-    let out = literature::record(&clients, &args(json!({"id": PAPER_ID.to_uppercase()})))
-        .await
-        .expect("a record");
-    let request = only(&stub);
-    assert_eq!(request.method, "GET");
-    assert_eq!(request.path, format!("/api/papers/{PAPER_ID}"));
-    assert_eq!(
-        out,
-        json!({
-            "id": PAPER_ID,
-            "title": "A multi-omics characterization of the gut microbiota of weaned piglets.",
-            "authors": [{"name": "Nae-Ho Park", "affiliation": "Chungnam National University"}],
-            "year": 2026,
-            "venue": "J Anim Sci Technol",
-            "doi": "10.5187/jast.2600114",
-            "pmid": "42898607",
-            "external_ids": {"pmid": "42898607", "doi": "10.5187/jast.2600114"},
-            "url": "https://doi.org/10.5187/jast.2600114",
-            "pdf_url": null,
-            "is_open_access": true,
-            "citation_count": 0,
-            "abstract": "Weaning is a critical developmental stage in piglets. Six piglets were assigned.",
-        })
-    );
-}
-
-#[tokio::test]
-async fn literature_record_404_and_bad_id_are_permanent() {
-    let (base, stub) = local_server().await;
-    let clients = clients_for(Service::DiscoveryEngine, &base);
-
-    let error = literature::record(&clients, &args(json!({"id": PAPER_ID})))
-        .await
-        .expect_err("a 404");
-    assert_eq!(error, "[permanent] paper not found");
-    let error = literature::record(&clients, &args(json!({"id": "../health"})))
-        .await
-        .expect_err("a bad id");
-    assert!(error.starts_with("[permanent] invalid id: "), "{error}");
-    assert_eq!(stub.requests().len(), 1, "only the 404 left the process");
-}
-
-#[test]
-fn source_url_prefers_doi_then_pubmed_then_pmc_then_arxiv_then_pdf() {
-    let cases: Vec<(Value, Option<&str>, Option<&str>)> = vec![
-        (
-            json!({"doi": "https://doi.org/10.1/x"}),
-            None,
-            Some("https://doi.org/10.1/x"),
-        ),
-        (
-            json!({"pmid": "1"}),
-            None,
-            Some("https://pubmed.ncbi.nlm.nih.gov/1/"),
-        ),
-        (
-            json!({"pubmed_id": "2"}),
-            None,
-            Some("https://pubmed.ncbi.nlm.nih.gov/2/"),
-        ),
-        (
-            json!({"pmcid": "PMC3"}),
-            None,
-            Some("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC3/"),
-        ),
-        (
-            json!({"arxiv": "2401.1"}),
-            None,
-            Some("https://arxiv.org/abs/2401.1"),
-        ),
-        (
-            json!({"s2_id": "abc"}),
-            Some("https://x/p.pdf"),
-            Some("https://x/p.pdf"),
-        ),
-        (json!({}), None, None),
-    ];
-    for (ids, pdf, expected) in cases {
-        let ids = ids.as_object().cloned().expect("an ids object");
-        assert_eq!(
-            literature::source_url(&ids, pdf),
-            expected.map(str::to_owned)
-        );
-    }
 }
 
 // ── statistics ────────────────────────────────────────────────────────────────────────────
@@ -1381,12 +864,6 @@ fn non_finite_numbers_are_the_reference_permanent_error() {
 
 #[test]
 fn clients_default_to_the_reference_in_cluster_services() {
-    let discovery = client_from_lookup(Service::DiscoveryEngine, |_| None);
-    assert_eq!(
-        discovery.base_url,
-        "http://discovery-engine.discovery-engine:8807"
-    );
-    assert_eq!(discovery.timeout, Duration::from_secs(90));
     let processor = client_from_lookup(Service::ScientificProcessor, |_| None);
     assert_eq!(
         processor.base_url,
@@ -1397,17 +874,12 @@ fn clients_default_to_the_reference_in_cluster_services() {
 
 #[test]
 fn client_url_and_timeout_come_from_the_environment() {
-    let values = HashMap::from([
-        ("DISCOVERY_ENGINE_URL", "http://de.example:1/"),
-        ("DISCOVERY_ENGINE_TIMEOUT_S", "12"),
-        ("SCIENTIFIC_PROCESSOR_TIMEOUT_S", "not-a-number"),
-    ]);
+    let values = HashMap::from([("SCIENTIFIC_PROCESSOR_TIMEOUT_S", "not-a-number")]);
     let get = |key: &str| values.get(key).copied().map(str::to_owned);
-    let discovery = client_from_lookup(Service::DiscoveryEngine, get);
-    assert_eq!(
-        (discovery.base_url.as_str(), discovery.timeout),
-        ("http://de.example:1", Duration::from_secs(12))
-    );
     let processor = client_from_lookup(Service::ScientificProcessor, get);
+    assert_eq!(
+        processor.base_url,
+        "http://scientific-processor.scientific-processor:8808"
+    );
     assert_eq!(processor.timeout, Duration::from_secs(30));
 }

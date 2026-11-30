@@ -1,7 +1,7 @@
 //! `web_scrape`: fetch one public web page through the internal webscraper service.
 //!
 //! Contract (webscraper_service `src/routers/scrape.py`): `POST {WEBSCRAPER_URL}/api/scrape/url`
-//! with `{"url", "scraper_type", "timeout"}` -> `ScrapeResponse {url, final_url, title,
+//! with `{"url", "scraper_type", "timeout", "user_agent"}` -> `ScrapeResponse {url, final_url, title,
 //! text_content, markdown_content, status, error, ...}`. Auth there is a licence token in
 //! `X-Tenant-Id: Bearer` or a trusted-network (RFC1918) peer; `WEBSCRAPER_TOKEN` is sent when
 //! set.
@@ -29,6 +29,8 @@ use crate::builtin::{BuiltinProvider, BuiltinTool, boxed};
 
 /// The webscraper's own per-page timeout is 30 s; this is the client's bound on one call.
 pub const DEFAULT_TIMEOUT_S: f64 = 45.0;
+/// The identity web_scrape sends to the target page (the scraper forwards it as the User-Agent header).
+pub const WEB_USER_AGENT: &str = "nonagenticai-mcp-web/1.0 (+https://nonagentic.ai)";
 /// The per-page timeout sent with every scrape request (the reference's `"timeout": 30.0`).
 pub const SCRAPE_TIMEOUT_S: f64 = 30.0;
 /// A longer URL than this is refused before parsing.
@@ -494,6 +496,7 @@ pub async fn scrape(clients: &Clients, arguments: &Map<String, Value>) -> Result
                     "url": url,
                     "scraper_type": "auto",
                     "timeout": SCRAPE_TIMEOUT_S,
+                    "user_agent": WEB_USER_AGENT,
                 })),
                 headers,
                 ..RequestOptions::default()

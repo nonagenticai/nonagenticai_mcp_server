@@ -66,6 +66,17 @@ fn extension(name: &str) -> bool {
     !EXTENSIONS.contains(&name)
 }
 
+/// Tools the pinned reference still carries but this port deliberately retires. The fixture is the
+/// reference's own inventory, so a retirement is filtered out of the reference comparison here and
+/// asserted absent by `tests/builtin_research.rs` — never written out of the fixture, which would
+/// make the oracle prove nothing but itself. discovery-engine, their only backend, was retired on
+/// 2026-11-04.
+const RETIRED: [&str; 2] = ["research_literature_record", "research_literature_search"];
+
+fn retired(name: &str) -> bool {
+    !RETIRED.contains(&name)
+}
+
 /// `faq_ask` adds two optional arguments the reference does not have (`instructions`, the job's
 /// persona, and `max_tokens`, the answer budget). The pinned fixture is the reference's own
 /// inventory, so the additive keys are removed before the comparison; their exact shape is
@@ -129,6 +140,7 @@ async fn every_family_tool_matches_the_references_name_description_and_schema() 
         .iter()
         .filter(|tool| family(tool["name"].as_str().expect("name")))
         .filter(|tool| gated(tool["name"].as_str().expect("name")))
+        .filter(|tool| retired(tool["name"].as_str().expect("name")))
         .collect();
     assert_eq!(
         listed.len(),
@@ -166,7 +178,7 @@ async fn every_scope_grants_exactly_the_references_set() {
             .expect("scope list")
             .iter()
             .map(|name| name.as_str().expect("name"))
-            .filter(|name| family(name) && gated(name))
+            .filter(|name| family(name) && gated(name) && retired(name))
             .map(str::to_owned)
             .collect();
         expected.sort();
@@ -188,7 +200,7 @@ async fn the_uokik_gate_hides_exactly_two_tools() {
     let listed = names(&listing(&provider, "carebus-researcher"));
     assert!(!listed.iter().any(|name| name == "legal_uokik_search"));
     assert!(!listed.iter().any(|name| name == "legal_uokik_document"));
-    // 21 in the fixture (UOKiK on) minus the two gated tools.
-    assert_eq!(listed.len(), 19, "{listed:?}");
+    // 21 in the fixture (UOKiK on) minus the two gated UOKiK tools and the two retired literature tools.
+    assert_eq!(listed.len(), 17, "{listed:?}");
     fixture.finish().await;
 }
