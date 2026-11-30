@@ -95,8 +95,8 @@ All notable changes to this project are documented here. The format follows
 - **The discovery-engine literature tools.** `research_literature_search` and
   `research_literature_record` are retired: discovery-engine went away on 2026-11-04 and no
   caller remains. The research family is now the three `research_stats_*` tools, granted to the
-  same `carebus-researcher` and care-bus licence scopes; the oracle fixture records the new
-  registry.
+  same `carebus-researcher` and care-bus licence scopes. The oracle fixture remains the reference's
+  own inventory; the parity test filters these two retired names like its `EXTENSIONS` list.
 
 ## [0.1.0] - 2026-11-14
 
