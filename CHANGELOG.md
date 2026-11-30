@@ -90,6 +90,14 @@ All notable changes to this project are documented here. The format follows
 - The README and `parity/README.md` record the finished contract: `equal true · matched 108 ·
   ignored 0`.
 
+### Removed
+
+- **The discovery-engine literature tools.** `research_literature_search` and
+  `research_literature_record` are retired: discovery-engine went away on 2026-11-04 and no
+  caller remains. The research family is now the three `research_stats_*` tools, granted to the
+  same `carebus-researcher` and care-bus licence scopes; the oracle fixture records the new
+  registry.
+
 ## [0.1.0] - 2026-11-14
 
 First public release: the health surface and the MCP handshake, ported from the reference

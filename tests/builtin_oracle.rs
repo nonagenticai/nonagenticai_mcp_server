@@ -188,7 +188,7 @@ async fn the_uokik_gate_hides_exactly_two_tools() {
     let listed = names(&listing(&provider, "carebus-researcher"));
     assert!(!listed.iter().any(|name| name == "legal_uokik_search"));
     assert!(!listed.iter().any(|name| name == "legal_uokik_document"));
-    // 21 in the fixture (UOKiK on) minus the two gated tools.
-    assert_eq!(listed.len(), 19, "{listed:?}");
+    // 19 in the fixture (UOKiK on) minus the two gated tools.
+    assert_eq!(listed.len(), 17, "{listed:?}");
     fixture.finish().await;
 }

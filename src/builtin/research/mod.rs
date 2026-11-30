@@ -1,4 +1,5 @@
-//! The research builtin tools: the 5 tools over the two in-cluster research backends.
+//! The research builtin tools: the 3 statistics tools over the in-cluster scientific-processor
+//! backend.
 //!
 //! Ported from the reference `src/builtin/research/`. Each tool keeps the reference namespace
 //! `research`, so its wire name is `research_{function}` and the scope tables in
@@ -7,22 +8,20 @@
 //! failure is a tool error whose text starts with `[retryable] ` or `[permanent] `, the
 //! contract the care-bus researcher branches on.
 //!
-//! Literature comes from discovery-engine (`POST /api/search`, `GET /api/papers/{id}`) and the
-//! three statistics tools are forwarded to scientific-processor (`POST /api/stats/*`), which
-//! performs the arithmetic; nothing is stored here. The upstreams, their licence tokens and
-//! their timeouts are resolved per call ([`Clients`]), so a tool never pins a connection to a
+//! The three statistics tools are forwarded to scientific-processor (`POST /api/stats/*`),
+//! which performs the arithmetic; nothing is stored here. The upstream, its licence token and
+//! its timeouts are resolved per call ([`Clients`]), so a tool never pins a connection to a
 //! backend that moved.
 //!
-//! The reference's legal `PublicClient` is reused unchanged, which keeps the one error contract
-//! of both families: 429/5xx and a timeout/unreachable host are `[retryable]`, every other 4xx
-//! and a bad argument are `[permanent]`. Nothing here logs a request body, an argument or a
-//! result: those carry the caller's query.
+//! The reference's legal `PublicClient` is reused unchanged, which keeps the one error contract:
+//! 429/5xx and a timeout/unreachable host are `[retryable]`, every other 4xx and a bad argument
+//! are `[permanent]`. Nothing here logs a request body, an argument or a result: those carry the
+//! caller's query.
 //!
 //! One behaviour is deliberately narrower than the reference, inherited from this crate's legal
 //! port: requests ask for `Accept-Encoding: identity` (this build has no gzip decoder), and a
 //! non-JSON answer is the reference's `[retryable] non-JSON answer` error.
 
-pub mod literature;
 pub mod stats;
 
 use std::collections::HashMap;
@@ -33,8 +32,6 @@ use serde_json::{Map, Value};
 use crate::builtin::legal::{PublicClient, RequestOptions, python_str, truthy};
 use crate::builtin::provider::BuiltinProvider;
 
-/// discovery-engine's cap on one query's results per source (`MAX_PER_SOURCE`).
-pub const MAX_PER_SOURCE: i64 = 20;
 /// scientific-processor's meta-analysis cap (`MAX_STUDIES`).
 pub const MAX_STUDIES: usize = 1_000;
 /// scientific-processor's confidence-interval cap (`MAX_VALUES`).
@@ -52,27 +49,17 @@ pub struct ServiceSpec {
     pub default_timeout_s: f64,
 }
 
-/// The two upstreams a research tool may call (the reference's `_ENV`).
+/// The upstream a research tool may call (the reference's `_ENV`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
-    /// discovery-engine: federated literature search and the stored corpus.
-    DiscoveryEngine,
     /// scientific-processor: the `/api/stats/*` computations.
     ScientificProcessor,
 }
 
 impl Service {
-    /// The reference's settings for this service. discovery-engine fans a search out to several
-    /// public sources within its own ~75 s budget, hence the longer default timeout.
+    /// The reference's settings for this service.
     pub fn spec(self) -> ServiceSpec {
         match self {
-            Self::DiscoveryEngine => ServiceSpec {
-                url_env: "DISCOVERY_ENGINE_URL",
-                default_url: "http://discovery-engine.discovery-engine:8807",
-                token_env: "DISCOVERY_ENGINE_TOKEN",
-                timeout_env: "DISCOVERY_ENGINE_TIMEOUT_S",
-                default_timeout_s: 90.0,
-            },
             Self::ScientificProcessor => ServiceSpec {
                 url_env: "SCIENTIFIC_PROCESSOR_URL",
                 default_url: "http://scientific-processor.scientific-processor:8808",
@@ -302,7 +289,7 @@ pub fn dedupe(values: Vec<String>) -> Vec<String> {
 // ── JSON helpers, with the reference's Python value semantics ───────────────────────────────
 
 /// The reference's `(raw.get("external_ids") or {})` stringified map: only truthy values, each
-/// rendered with Python's `str`, exactly as `literature.py` builds `ext`.
+/// rendered with Python's `str`.
 pub fn external_ids(value: &Value) -> Map<String, Value> {
     let mut out = Map::new();
     if let Value::Object(fields) = value {
@@ -324,9 +311,8 @@ pub fn or_value(first: &Value, second: &Value) -> Value {
     }
 }
 
-/// Register the research family: the reference's `mount_research` (literature, then stats).
+/// Register the research family: the reference's `mount_research`, now the statistics tools only.
 pub fn register(provider: &mut BuiltinProvider) {
-    literature::register(provider);
     stats::register(provider);
 }
 
@@ -344,36 +330,18 @@ mod tests {
 
     #[test]
     fn clients_default_to_the_reference_in_cluster_services() {
-        let discovery = client_from_lookup(Service::DiscoveryEngine, lookup(&[]));
-        assert_eq!(
-            discovery.base_url,
-            "http://discovery-engine.discovery-engine:8807"
-        );
-        assert_eq!(discovery.timeout, Duration::from_secs(90));
-        assert_eq!(discovery.min_interval, Duration::ZERO);
-        assert_eq!(discovery.max_body_bytes, None);
-
         let processor = client_from_lookup(Service::ScientificProcessor, lookup(&[]));
         assert_eq!(
             processor.base_url,
             "http://scientific-processor.scientific-processor:8808"
         );
         assert_eq!(processor.timeout, Duration::from_secs(30));
+        assert_eq!(processor.min_interval, Duration::ZERO);
+        assert_eq!(processor.max_body_bytes, None);
     }
 
     #[test]
     fn clients_take_the_env_url_and_timeout_and_ignore_bad_values() {
-        let discovery = client_from_lookup(
-            Service::DiscoveryEngine,
-            lookup(&[
-                ("DISCOVERY_ENGINE_URL", "http://de.example:1/"),
-                ("DISCOVERY_ENGINE_TIMEOUT_S", "12"),
-            ]),
-        );
-        assert_eq!(
-            (discovery.base_url.as_str(), discovery.timeout),
-            ("http://de.example:1", Duration::from_secs(12))
-        );
         let processor = client_from_lookup(
             Service::ScientificProcessor,
             lookup(&[

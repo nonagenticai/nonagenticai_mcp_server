@@ -1,6 +1,6 @@
 //! First-party in-process builtin tools and the provider that serves them.
 //!
-//! Ported from the reference `src/builtin/`. The 34 care-bus, legal, web and research tools keep
+//! Ported from the reference `src/builtin/`. The 32 care-bus, legal, web and research tools keep
 //! their public wire names (`{namespace}_{function}`), are offered only to non-binding
 //! principals whose scope lists them ([`scope`]), and every call is audited ([`audit`]).
 //!
@@ -56,5 +56,5 @@ pub fn register(provider: &mut BuiltinProvider) {
     carebus::register(provider); // crm, order, delivery, rules, procedures, faq
     legal::register(provider); // eli, eurlex, duw, kio, krs, vat, saos, uokik (gated)
     web::register(provider); // scrape
-    research::register(provider); // literature, stats
+    research::register(provider); // the statistics tools
 }
