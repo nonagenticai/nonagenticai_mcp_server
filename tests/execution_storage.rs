@@ -6,7 +6,7 @@
 //! one transaction, and the inspection surface is tenant-scoped and bounded.
 //!
 //! Server selection mirrors `tests/routes_available.rs`: `TEST_DATABASE_URL`, else
-//! `DATABASE_URL`, else an ephemeral `postgres:18` container started with docker and removed
+//! `DATABASE_URL`, else an ephemeral `postgres:19` container started with docker and removed
 //! afterwards, else FAIL (never skip). Each test gets its own fresh database.
 
 mod support;

@@ -9,7 +9,7 @@
 //! The catalog schema makes a published version's content immutable (`mcp_guard_snapshot`), so
 //! every negative case is a *configuration* of its own lab rather than a mutation of a published
 //! row. Server selection mirrors `tests/support/mod.rs`: `TEST_DATABASE_URL`, else
-//! `DATABASE_URL`, else an ephemeral `postgres:18` container started with docker, else FAIL.
+//! `DATABASE_URL`, else an ephemeral `postgres:19` container started with docker, else FAIL.
 
 mod support;
 

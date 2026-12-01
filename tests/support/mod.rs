@@ -4,7 +4,7 @@
 //! Every success asserts against the real router, the real `/mcp` authentication middleware,
 //! the real `PgBindingAuthority` and a real Postgres 18: the same catalog rows the REST
 //! projection serves are the ones `tools/list` projects. Server selection: `TEST_DATABASE_URL`,
-//! else `DATABASE_URL`, else an ephemeral `postgres:18` container started with docker and
+//! else `DATABASE_URL`, else an ephemeral `postgres:19` container started with docker and
 //! removed afterwards, else FAIL (never skip). Each test gets its own fresh database.
 
 use std::path::PathBuf;
@@ -82,9 +82,9 @@ async fn server() -> Server {
     }
     let image = match std::env::var("TEST_PG_REGISTRY") {
         Ok(registry) if !registry.trim().is_empty() => {
-            format!("{}/postgres:18", registry.trim_end_matches('/'))
+            format!("{}/postgres:19", registry.trim_end_matches('/'))
         }
-        _ => "postgres:18".to_owned(),
+        _ => "postgres:19".to_owned(),
     };
     let out = Command::new("docker")
         .args([

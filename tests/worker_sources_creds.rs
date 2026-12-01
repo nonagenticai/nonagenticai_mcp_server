@@ -8,7 +8,7 @@
 //! exact requests that leave the process.
 //!
 //! Server selection mirrors `tests/support/mod.rs`: `TEST_DATABASE_URL`, else `DATABASE_URL`,
-//! else an ephemeral `postgres:18` container, else FAIL (never skip).
+//! else an ephemeral `postgres:19` container, else FAIL (never skip).
 
 mod support;
 

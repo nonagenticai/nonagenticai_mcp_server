@@ -8,7 +8,7 @@
 //! to fr exactly once (a refusal reopens it).
 //!
 //! Server selection mirrors `tests/tasks.rs`: `TEST_DATABASE_URL`, else `DATABASE_URL`, else an
-//! ephemeral `postgres:18` container that is removed afterwards, else FAIL (never skip).
+//! ephemeral `postgres:19` container that is removed afterwards, else FAIL (never skip).
 
 mod support;
 

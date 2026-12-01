@@ -6,7 +6,7 @@
 //! the authority snapshot, the fence and the deadlines have the shapes a live worker sees.
 //!
 //! Server selection mirrors `tests/execution_storage.rs`: `TEST_DATABASE_URL`, else
-//! `DATABASE_URL`, else an ephemeral `postgres:18` container started with docker and removed
+//! `DATABASE_URL`, else an ephemeral `postgres:19` container started with docker and removed
 //! afterwards, else FAIL (never skip). Each test gets its own fresh database.
 
 mod support;

@@ -6,7 +6,7 @@
 //! where a path or query parameter exists).
 //!
 //! Server selection mirrors `tests/routes_tools.rs`: `TEST_DATABASE_URL`, else `DATABASE_URL`
-//! (a URL whose user may CREATE DATABASE), else an ephemeral `postgres:18` container started
+//! (a URL whose user may CREATE DATABASE), else an ephemeral `postgres:19` container started
 //! here with docker and removed afterwards, else FAIL (never skip). `TEST_PG_REGISTRY` may name
 //! a registry mirror. Each test gets its own fresh database, dropped at the end.
 
@@ -78,9 +78,9 @@ async fn server() -> Server {
     }
     let image = match std::env::var("TEST_PG_REGISTRY") {
         Ok(registry) if !registry.trim().is_empty() => {
-            format!("{}/postgres:18", registry.trim_end_matches('/'))
+            format!("{}/postgres:19", registry.trim_end_matches('/'))
         }
-        _ => "postgres:18".to_owned(),
+        _ => "postgres:19".to_owned(),
     };
     let out = Command::new("docker")
         .args([

@@ -13,7 +13,7 @@
 //! bound's `413 request_too_large`.
 //!
 //! Server selection is `tests/support`'s: `TEST_DATABASE_URL`, else `DATABASE_URL`, else an
-//! ephemeral `postgres:18` container, else FAIL (never skip). Each test gets its own database.
+//! ephemeral `postgres:19` container, else FAIL (never skip). Each test gets its own database.
 
 mod support;
 
