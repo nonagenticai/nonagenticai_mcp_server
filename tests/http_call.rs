@@ -8,7 +8,7 @@
 //! execution errors — as a tool RESULT carrying `isError: true`, never a JSON-RPC error.
 //!
 //! Server selection mirrors `tests/runs.rs`: `TEST_DATABASE_URL`, else `DATABASE_URL`, else an
-//! ephemeral `postgres:18` container started with docker and removed afterwards, else FAIL
+//! ephemeral `postgres:19` container started with docker and removed afterwards, else FAIL
 //! (never skip). Each test gets its own fresh database.
 
 mod support;

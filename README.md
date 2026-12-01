@@ -180,7 +180,7 @@ cargo audit
 ```
 
 There are 24 integration-test files under `tests/`. Database tests select a server from
-`TEST_DATABASE_URL`, else `DATABASE_URL`, else an ephemeral `postgres:18` container started
+`TEST_DATABASE_URL`, else `DATABASE_URL`, else an ephemeral `postgres:19` container started
 with Docker, else they fail — never skip. Each test gets its own fresh database. Runtime
 `DATABASE_URL` is not used by the test harness when `TEST_DATABASE_URL` is set.
 

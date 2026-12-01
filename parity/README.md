@@ -18,7 +18,7 @@ The two network gates use **coding-testing's own implementation**
 
 Source = the live database (read-only, direct to the primary — never through pgbouncer), the
 one the Python reference's migrations built and the Rust migrator adopted. Target = a fresh
-`postgres:18` with this repo's migrations applied.
+`postgres:19` with this repo's migrations applied.
 
 ```sh
 SRC_DSN=postgresql://... PYTHONPATH=<coding-testing>/src \

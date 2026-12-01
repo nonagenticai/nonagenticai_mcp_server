@@ -2,7 +2,7 @@
 //!
 //! Server selection is the estate's test-DB standard (`tests/db.rs`): `TEST_DATABASE_URL`, else
 //! `DATABASE_URL` (a URL whose user may CREATE DATABASE and CREATE ROLE), else an ephemeral
-//! `postgres:18` container started here and removed afterwards, else FAIL — never skip. Each test
+//! `postgres:19` container started here and removed afterwards, else FAIL — never skip. Each test
 //! gets its own fresh database, dropped at the end, and runs the binary cargo built
 //! (`CARGO_BIN_EXE_mcp-server-rs`), so what is asserted is the real argv → stdout → SQL path.
 
@@ -48,9 +48,9 @@ async fn server() -> Server {
     }
     let image = match std::env::var("TEST_PG_REGISTRY") {
         Ok(registry) if !registry.trim().is_empty() => {
-            format!("{}/postgres:18", registry.trim_end_matches('/'))
+            format!("{}/postgres:19", registry.trim_end_matches('/'))
         }
-        _ => "postgres:18".to_owned(),
+        _ => "postgres:19".to_owned(),
     };
     let out = Command::new("docker")
         .args([
