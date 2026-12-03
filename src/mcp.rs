@@ -59,8 +59,9 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ClientCapabilities,
     ContentBlock, CreateTaskResult, DetailedTask, ErrorData as McpError, GetTaskParams,
     GetTaskResult, Implementation, InputRequest, InputRequests, JsonObject, ListToolsResult,
-    MetaObject, PaginatedRequestParams, ProtocolVersion, ResultType, ServerCapabilities,
-    ServerConfig, Task, TaskPayload, TaskStatus, Tool, ToolAnnotations, UpdateTaskParams,
+    MetaObject, PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ResultType,
+    ServerCapabilities, ServerConfig, Task, TaskPayload, TaskStatus, Tool, ToolAnnotations,
+    UpdateTaskParams,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::StreamableHttpServerConfig;
@@ -304,14 +305,46 @@ impl McpServer {
             let Some(provider) = self.builtin.as_ref() else {
                 return Ok(call_refusal(DENIED_MESSAGE));
             };
+            // A caller that sent `_meta.progressToken` gets its tool's partial output as
+            // `notifications/progress` while the call runs (the faq answer stream). Without a
+            // token there is no channel and every tool takes its buffered path.
+            let progress_token = context.meta.get_progress_token();
+            let (progress_tx, progress_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
             let caller = BuiltinCaller::from_principal(&principal)
-                .with_strata_token(forwarded_strata_token(parts));
+                .with_strata_token(forwarded_strata_token(parts))
+                .with_progress(progress_token.clone().map(|_| progress_tx));
+            let forwarder = match progress_token {
+                Some(token) => {
+                    let peer = context.peer.clone();
+                    Some(tokio::spawn(async move {
+                        let mut rx = progress_rx;
+                        let mut n = 0.0f64;
+                        while let Some(chunk) = rx.recv().await {
+                            n += 1.0;
+                            let param = ProgressNotificationParam::new(token.clone(), n)
+                                .with_message(chunk.to_string());
+                            if peer.notify_progress(param).await.is_err() {
+                                break;
+                            }
+                        }
+                    }))
+                }
+                None => {
+                    drop(progress_rx);
+                    None
+                }
+            };
             let arguments = request.arguments.clone().unwrap_or_default();
-            return Ok(CallToolResponse::Complete(
-                provider
-                    .call(&caller, request.name.as_ref(), arguments)
-                    .await,
-            ));
+            let result = provider
+                .call(&caller, request.name.as_ref(), arguments)
+                .await;
+            // The local caller holds the last sender: after this drop the forwarder drains
+            // whatever the tool queued and ends.
+            drop(caller);
+            if let Some(forwarder) = forwarder {
+                let _ = forwarder.await;
+            }
+            return Ok(CallToolResponse::Complete(result));
         }
 
         // `params.arguments or {}`: absent arguments are an empty object.

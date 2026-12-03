@@ -136,6 +136,7 @@ fn tenant_author() -> BuiltinCaller {
         tenant_id: Some(support::TENANT_A.to_owned()),
         license_id: Some(support::LICENCE_ID.to_owned()),
         strata_token: None,
+        progress: None,
     }
 }
 
@@ -148,6 +149,7 @@ fn care_bus_licence() -> BuiltinCaller {
         tenant_id: Some(support::TENANT_A.to_owned()),
         license_id: None,
         strata_token: None,
+        progress: None,
     }
 }
 

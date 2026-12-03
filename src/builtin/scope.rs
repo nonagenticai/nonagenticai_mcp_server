@@ -157,7 +157,7 @@ impl CallerKind {
 
 /// A caller of the builtin provider: the reference's `CallerPrincipal`, plus the one forwarded
 /// credential the reference keeps beside it (`CallerAuthority.strata_token`).
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct BuiltinCaller {
     /// Which credential kind authenticated the caller.
     pub kind: CallerKind,
@@ -172,7 +172,26 @@ pub struct BuiltinCaller {
     /// The request's forwarded strata-rag licence (`X-Strata-Token`), handed only to `faq_ask`.
     /// Never rendered: the [`Debug`] impl below redacts it.
     pub strata_token: Option<String>,
+    /// Where a tool reports partial output for the request's `_meta.progressToken` (the faq
+    /// answer stream). `None` when the caller sent no token: a tool that can stream then uses
+    /// its buffered path. Not part of caller identity: two callers that differ only here are
+    /// the same authority.
+    pub progress: Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>,
 }
+
+/// Equality is caller identity only (see [`BuiltinCaller::progress`]).
+impl PartialEq for BuiltinCaller {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.subject == other.subject
+            && self.scope == other.scope
+            && self.tenant_id == other.tenant_id
+            && self.license_id == other.license_id
+            && self.strata_token == other.strata_token
+    }
+}
+
+impl Eq for BuiltinCaller {}
 
 /// Redacts [`BuiltinCaller::strata_token`], so a `?caller` log line cannot carry a credential.
 /// Every other field is safe to print and printed exactly as derived `Debug` would.
@@ -229,6 +248,7 @@ impl BuiltinCaller {
             license_id: (kind == CallerKind::TenantAuthor)
                 .then(|| principal.license_id.to_string()),
             strata_token: None,
+            progress: None,
         }
     }
 
@@ -236,6 +256,15 @@ impl BuiltinCaller {
     /// handler. The reference keeps the same value on its `CallerAuthority`.
     pub fn with_strata_token(mut self, strata_token: Option<String>) -> Self {
         self.strata_token = strata_token;
+        self
+    }
+
+    /// Attach the request's partial-output channel, when it carried `_meta.progressToken`.
+    pub fn with_progress(
+        mut self,
+        progress: Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>,
+    ) -> Self {
+        self.progress = progress;
         self
     }
 }

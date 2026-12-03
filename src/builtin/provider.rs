@@ -315,6 +315,7 @@ mod tests {
             tenant_id: None,
             license_id: None,
             strata_token: None,
+            progress: None,
         }
     }
 

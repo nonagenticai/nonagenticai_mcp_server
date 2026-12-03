@@ -198,6 +198,38 @@ impl ServiceClient {
         self.send(request.json(&body), "POST", shown).await
     }
 
+    /// POST `path` as JSON and hand the 2xx response back **unread**, for an SSE body
+    /// (`faq_ask`'s `/api/ask/stream`). Failures classify exactly as [`Self::send`] does;
+    /// the caller reads the frames and decides what a mid-stream error means.
+    pub async fn post_stream(&self, path: &str, body: Value) -> Result<reqwest::Response, String> {
+        let started = Instant::now();
+        let client = self.client()?;
+        let request = self
+            .request(&client, reqwest::Method::POST, path)
+            .json(&body);
+        let response = request
+            .send()
+            .await
+            .map_err(|error| self.failure(&error, "POST", path, started))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let body = response.bytes().await.unwrap_or_default();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            return Err(format!(
+                "[retryable] {} from POST {path}: {}",
+                status.as_u16(),
+                message(&body, status)
+            ));
+        }
+        Err(format!(
+            "[permanent] {} from POST {path}: {}",
+            status.as_u16(),
+            message(&body, status)
+        ))
+    }
+
     /// The one HTTP client: no redirects (httpx does not follow them by default) and no
     /// proxy-environment trust (in-cluster backends are reached directly).
     fn client(&self) -> Result<reqwest::Client, String> {
