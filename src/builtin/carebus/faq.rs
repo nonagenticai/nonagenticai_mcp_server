@@ -140,7 +140,7 @@ pub async fn ask(
 
 /// The tool's answer object from strata_rag's `AskResponse` — identical whether it came whole
 /// from `/api/ask` or as the `done` frame of `/api/ask/stream`.
-fn tool_result(answer: Value, applied: Option<Vec<Value>>) -> Value {
+fn tool_result(answer: Value, applied: Option<Value>) -> Value {
     let (sources, citations) = document_sources(&answer);
     let mut out = Map::new();
     out.insert(
@@ -162,7 +162,7 @@ fn tool_result(answer: Value, applied: Option<Vec<Value>>) -> Value {
     if let Some(stores) = applied {
         out.insert("scope".to_owned(), json!({"leaf_ids": stores}));
     }
-    out
+    Value::Object(out)
 }
 
 /// One SSE frame's `event:` and joined `data:` lines.
