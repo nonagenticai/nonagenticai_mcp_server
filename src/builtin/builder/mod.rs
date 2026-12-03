@@ -261,6 +261,7 @@ mod tests {
             tenant_id: tenant.map(str::to_owned),
             license_id: licence.map(str::to_owned),
             strata_token: None,
+            progress: None,
         }
     }
 

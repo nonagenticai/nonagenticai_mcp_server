@@ -209,6 +209,7 @@ fn researcher() -> BuiltinCaller {
         tenant_id: None,
         license_id: None,
         strata_token: None,
+        progress: None,
     }
 }
 
@@ -220,6 +221,7 @@ fn executor() -> BuiltinCaller {
         tenant_id: None,
         license_id: None,
         strata_token: None,
+        progress: None,
     }
 }
 
@@ -231,6 +233,7 @@ fn licence_caller() -> BuiltinCaller {
         tenant_id: Some("10000000-0000-7000-8000-000000000001".to_owned()),
         license_id: None,
         strata_token: None,
+        progress: None,
     }
 }
 

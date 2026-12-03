@@ -1,9 +1,17 @@
 //! faq tool: namespace `faq`, so `faq_ask`. strata_rag `POST /api/ask` retrieves and generates,
 //! one numbered source per document, with the job's persona passed as `instructions`.
+//!
+//! A call that carries `_meta.progressToken` streams instead: strata_rag's `/api/ask/stream`
+//! frames are forwarded as `notifications/progress` messages (first the retrieval facts, then
+//! each content delta), and the tool result is the same object a buffered call returns. That is
+//! a non-standard use of the progress channel — its numeric `progress` is only a counter and the
+//! `message` carries the JSON chunk — documented in the tool description for the one client that
+//! reads it (care-bus). A call without a token is the buffered `/api/ask`, byte for byte.
 
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::builtin::{BuiltinProvider, BuiltinTool, boxed};
 
@@ -86,12 +94,18 @@ fn max_tokens_argument(arguments: &Map<String, Value>) -> Result<Option<u32>, St
 ///
 /// `instructions` is the job's persona (care-bus's `preamble`/`actor`/`stance`), forwarded so the
 /// answer keeps the job's voice while strata_rag generates it. `max_tokens` bounds the answer.
+///
+/// `progress` is the caller's partial-output channel when the call carried
+/// `_meta.progressToken`: the retrieval facts and then every content delta are forwarded as
+/// they arrive (the contract is in the module documentation). `None` reads strata_rag's
+/// buffered `/api/ask`.
 pub async fn ask(
     service: &ServiceClient,
     question: &str,
     scope: Option<Vec<Value>>,
     instructions: Option<&str>,
     max_tokens: Option<u32>,
+    progress: Option<&UnboundedSender<Value>>,
 ) -> Result<Value, String> {
     let mut body = Map::new();
     body.insert("query".to_owned(), Value::String(question.to_owned()));
@@ -117,9 +131,17 @@ pub async fn ask(
     if let Some(stores) = &applied {
         body.insert("leaf_ids".to_owned(), stores.clone());
     }
-    let answer = service.post("/api/ask", Value::Object(body)).await?;
-    let (sources, citations) = document_sources(&answer);
+    let answer = match progress {
+        Some(progress) => ask_streamed(service, Value::Object(body), progress).await?,
+        None => service.post("/api/ask", Value::Object(body)).await?,
+    };
+    Ok(tool_result(answer, applied))
+}
 
+/// The tool's answer object from strata_rag's `AskResponse` — identical whether it came whole
+/// from `/api/ask` or as the `done` frame of `/api/ask/stream`.
+fn tool_result(answer: Value, applied: Option<Value>) -> Value {
+    let (sources, citations) = document_sources(&answer);
     let mut out = Map::new();
     out.insert(
         "answer".to_owned(),
@@ -140,7 +162,103 @@ pub async fn ask(
     if let Some(stores) = applied {
         out.insert("scope".to_owned(), json!({"leaf_ids": stores}));
     }
-    Ok(Value::Object(out))
+    Value::Object(out)
+}
+
+/// One SSE frame's `event:` and joined `data:` lines.
+#[derive(Default)]
+struct SseParser {
+    buf: Vec<u8>,
+    event: String,
+    data: String,
+}
+
+impl SseParser {
+    /// Feed bytes; return every completed frame. Lines frame on `\n` (a UTF-8 continuation byte
+    /// is never `0x0a`); a blank line dispatches; other fields are ignored.
+    fn push(&mut self, bytes: &[u8]) -> Vec<(String, String)> {
+        self.buf.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=i).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    let event = std::mem::take(&mut self.event);
+                    out.push((event, std::mem::take(&mut self.data)));
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("event:") {
+                self.event = rest.trim().to_owned();
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                let rest = rest.strip_prefix(' ').unwrap_or(rest);
+                if !self.data.is_empty() {
+                    self.data.push('\n');
+                }
+                self.data.push_str(rest);
+            }
+        }
+        out
+    }
+}
+
+/// The streamed ask: forward `retrieval` and `delta` frames to `progress`, and take the final
+/// tool answer from `done`. A frame-level `error` becomes a tool error with the reference's
+/// retryability prefix. A stream that ends without `done` is retryable: no answer was recorded.
+async fn ask_streamed(
+    service: &ServiceClient,
+    body: Value,
+    progress: &UnboundedSender<Value>,
+) -> Result<Value, String> {
+    let mut response = service.post_stream("/api/ask/stream", body).await?;
+    let mut parser = SseParser::default();
+    let mut done: Option<Value> = None;
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        format!(
+            "[retryable] reading POST /api/ask/stream failed: {}",
+            error.without_url()
+        )
+    })? {
+        for (event, data) in parser.push(&chunk) {
+            match event.as_str() {
+                "retrieval" | "delta" => {
+                    let Ok(frame) = serde_json::from_str::<Value>(&data) else {
+                        continue;
+                    };
+                    let forwarded = if event == "retrieval" {
+                        json!({"type": "retrieval", "retrieval": frame})
+                    } else {
+                        json!({"type": "delta", "text": frame.get("text").cloned().unwrap_or(Value::Null)})
+                    };
+                    // A preview chunk is optional: a closed channel (the forwarder stopped)
+                    // must not lose the answer, which is still in the `done` frame.
+                    let _ = progress.send(forwarded);
+                }
+                "done" => done = serde_json::from_str(&data).ok(),
+                "error" => {
+                    let frame: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                    let code = frame
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("internal");
+                    let message = frame
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("stream error");
+                    let class = if matches!(code, "generation_unavailable" | "internal") {
+                        "[retryable]"
+                    } else {
+                        "[permanent]"
+                    };
+                    return Err(format!("{class} /api/ask/stream: {code}: {message}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    done.ok_or_else(|| "[retryable] /api/ask/stream ended without a done frame".to_owned())
 }
 
 /// One source per **cited document**, in strata_rag's `documents` order, and one citation (the
@@ -310,6 +428,7 @@ pub fn register(provider: &mut BuiltinProvider) {
                 let instructions = instructions_argument(&arguments)?;
                 let max_tokens = max_tokens_argument(&arguments)?;
                 let service = client::strata_rag(&caller)?;
+                let progress = caller.progress.clone();
                 success(
                     ask(
                         &service,
@@ -317,6 +436,7 @@ pub fn register(provider: &mut BuiltinProvider) {
                         scope,
                         instructions.as_deref(),
                         max_tokens,
+                        progress.as_ref(),
                     )
                     .await?,
                 )

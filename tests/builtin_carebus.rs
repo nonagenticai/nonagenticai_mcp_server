@@ -199,6 +199,7 @@ fn executor() -> BuiltinCaller {
         tenant_id: None,
         license_id: None,
         strata_token: None,
+        progress: None,
     }
 }
 
@@ -210,6 +211,7 @@ fn licence_caller() -> BuiltinCaller {
         tenant_id: Some("10000000-0000-7000-8000-000000000001".to_owned()),
         license_id: None,
         strata_token: None,
+        progress: None,
     }
 }
 
@@ -858,6 +860,7 @@ async fn faq_ask_posts_the_hybrid_query_and_shapes_the_citations() {
         None,
         None,
         None,
+        None,
     )
     .await
     .expect("an answer");
@@ -907,9 +910,16 @@ async fn faq_ask_forwards_a_store_filter_and_confirms_it() {
         json!({"answer": "a", "citations": [], "results": []}),
     );
     let scope = faq::leaf_ids(&json!([L1, L2])).expect("a valid filter");
-    let out = faq::ask(&service(&base, "rag-tok"), "q", Some(scope), None, None)
-        .await
-        .expect("an answer");
+    let out = faq::ask(
+        &service(&base, "rag-tok"),
+        "q",
+        Some(scope),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("an answer");
 
     assert_eq!(
         json_body(&only(&stub)),
@@ -919,6 +929,101 @@ async fn faq_ask_forwards_a_store_filter_and_confirms_it() {
     assert_eq!(out["citations"], json!([]));
     assert_eq!(out["sources"], json!([]));
     assert_eq!(out["timings_ms"], json!({}));
+}
+
+#[tokio::test]
+async fn faq_ask_streams_the_retrieval_and_each_delta_when_a_progress_token_is_present() {
+    let (base, stub) = local_server().await;
+    let retrieval = json!({"documents": [], "results": []});
+    let frames = format!(
+        "event: retrieval\ndata: {retrieval}\n\n\
+         event: delta\ndata: {}\n\n\
+         event: delta\ndata: {}\n\n\
+         event: done\ndata: {}\n\n",
+        json!({"text": "Refunds go "}),
+        json!({"text": "back within 5 business days."}),
+        ask_response(),
+    );
+    stub.reply_text(StatusCode::OK, &frames);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let out = faq::ask(
+        &service(&base, "rag-tok"),
+        "How long does a refund take?",
+        None,
+        None,
+        None,
+        Some(&tx),
+    )
+    .await
+    .expect("an answer");
+    drop(tx);
+    let mut chunks = Vec::new();
+    while let Some(chunk) = rx.recv().await {
+        chunks.push(chunk);
+    }
+    assert_eq!(chunks.len(), 3, "{chunks:?}");
+    assert_eq!(chunks[0]["type"], json!("retrieval"));
+    assert_eq!(chunks[0]["retrieval"], retrieval);
+    assert_eq!(chunks[1], json!({"type": "delta", "text": "Refunds go "}));
+    assert_eq!(
+        chunks[2],
+        json!({"type": "delta", "text": "back within 5 business days."})
+    );
+    // the tool result is the same object a buffered call returns
+    assert_eq!(
+        out["answer"],
+        json!("Refunds go back within 5 business days.")
+    );
+    assert_eq!(out["citations"], json!([C1]));
+    assert_eq!(out["timings_ms"]["generate"], json!(1300));
+    let request = only(&stub);
+    assert_eq!(request.path, "/api/ask/stream");
+    assert_eq!(
+        request.headers.get("authorization").map(String::as_str),
+        Some("Bearer rag-tok")
+    );
+    assert_eq!(
+        json_body(&request),
+        json!({"query": "How long does a refund take?", "route_mode": "hybrid", "top_k": 8})
+    );
+}
+
+#[tokio::test]
+async fn faq_ask_maps_a_stream_error_frame_to_the_tool_error_class() {
+    let (base, stub) = local_server().await;
+    stub.reply_text(
+        StatusCode::OK,
+        "event: error\ndata: {\"code\":\"generation_unavailable\",\"message\":\"chat: retryable: status 502\"}\n\n",
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let err = faq::ask(&service(&base, "rag-tok"), "q", None, None, None, Some(&tx))
+        .await
+        .expect_err("a stream error is a tool error");
+    assert!(err.starts_with("[retryable]"), "{err}");
+    assert!(err.contains("generation_unavailable"), "{err}");
+
+    let (base, stub) = local_server().await;
+    stub.reply_text(
+        StatusCode::OK,
+        "event: error\ndata: {\"code\":\"invalid_input\",\"message\":\"query must not be empty\"}\n\n",
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let err = faq::ask(&service(&base, "rag-tok"), "q", None, None, None, Some(&tx))
+        .await
+        .expect_err("a stream error is a tool error");
+    assert!(err.starts_with("[permanent]"), "{err}");
+
+    // a stream that ends without a done frame recorded no answer: retryable
+    let (base, stub) = local_server().await;
+    stub.reply_text(
+        StatusCode::OK,
+        "event: delta\ndata: {\"text\":\"partial\"}\n\n",
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let err = faq::ask(&service(&base, "rag-tok"), "q", None, None, None, Some(&tx))
+        .await
+        .expect_err("an unterminated stream is a tool error");
+    assert!(err.starts_with("[retryable]"), "{err}");
 }
 
 /// Two chunks of one document, cited together: which shape the answer now comes in.
@@ -972,7 +1077,7 @@ fn two_chunk_document(with_documents: bool) -> Value {
 async fn faq_ask_groups_a_documents_chunks_into_one_numbered_source() {
     let (base, stub) = local_server().await;
     stub.reply(StatusCode::OK, two_chunk_document(true));
-    let out = faq::ask(&service(&base, "rag-tok"), "q", None, None, None)
+    let out = faq::ask(&service(&base, "rag-tok"), "q", None, None, None, None)
         .await
         .expect("an answer");
 
@@ -1002,7 +1107,7 @@ async fn faq_ask_groups_a_documents_chunks_into_one_numbered_source() {
 async fn faq_ask_groups_without_documents_when_the_strata_is_older() {
     let (base, stub) = local_server().await;
     stub.reply(StatusCode::OK, two_chunk_document(false));
-    let out = faq::ask(&service(&base, "rag-tok"), "q", None, None, None)
+    let out = faq::ask(&service(&base, "rag-tok"), "q", None, None, None, None)
         .await
         .expect("an answer");
 
@@ -1030,6 +1135,7 @@ async fn faq_ask_forwards_the_job_persona_and_the_answer_budget() {
         None,
         Some("You are the site host.\n\nBe warm."),
         Some(1024),
+        None,
     )
     .await
     .expect("an answer");
@@ -1052,9 +1158,16 @@ async fn faq_ask_forwards_the_job_persona_and_the_answer_budget() {
 async fn faq_ask_refuses_an_oversized_persona_before_any_request() {
     let (base, stub) = local_server().await;
     let long = "x".repeat(faq::MAX_INSTRUCTIONS_BYTES + 1);
-    let err = faq::ask(&service(&base, "rag-tok"), "q", None, Some(&long), None)
-        .await
-        .expect_err("an oversized persona is refused");
+    let err = faq::ask(
+        &service(&base, "rag-tok"),
+        "q",
+        None,
+        Some(&long),
+        None,
+        None,
+    )
+    .await
+    .expect_err("an oversized persona is refused");
     assert!(err.starts_with("[permanent]"), "{err}");
     assert!(stub.requests().is_empty(), "nothing reached the network");
 }
@@ -1090,6 +1203,7 @@ fn a_licence_caller_must_bring_its_own_strata_token() {
     // The reference's `if not token`: an empty forwarded value is no token either.
     let empty = BuiltinCaller {
         strata_token: Some(String::new()),
+        progress: None,
         ..licence_caller()
     };
     let error = client::strata_rag_from_lookup(&empty, lookup)
@@ -1125,14 +1239,22 @@ async fn a_licence_caller_searches_its_own_tenant_with_the_forwarded_token() {
     };
     let caller = BuiltinCaller {
         strata_token: Some(FORWARDED_TOKEN.to_owned()),
+        progress: None,
         ..licence_caller()
     };
 
     let service = client::strata_rag_from_lookup(&caller, lookup)
         .expect("a licence caller's own strata-rag licence is accepted");
-    faq::ask(&service, "How long does a refund take?", None, None, None)
-        .await
-        .expect("an answer");
+    faq::ask(
+        &service,
+        "How long does a refund take?",
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("an answer");
 
     let request = only(&stub);
     assert_eq!(
@@ -1159,7 +1281,7 @@ async fn a_service_caller_keeps_the_pinned_token_and_sends_no_tenant() {
 
     let service = client::strata_rag_from_lookup(&executor(), lookup)
         .expect("a keycloak caller uses the pinned token");
-    faq::ask(&service, "q", None, None, None)
+    faq::ask(&service, "q", None, None, None, None)
         .await
         .expect("an answer");
 
@@ -1182,6 +1304,7 @@ async fn the_forwarded_token_never_reaches_an_audit_row_or_a_log_line() {
     faq::register(&mut provider);
     let caller = BuiltinCaller {
         strata_token: Some(FORWARDED_TOKEN.to_owned()),
+        progress: None,
         ..licence_caller()
     };
 
