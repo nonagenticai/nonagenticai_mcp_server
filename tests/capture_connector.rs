@@ -360,8 +360,8 @@ async fn the_helpdesk_ticket_uses_the_frappe_token_scheme_and_marks_the_conversa
     assert_eq!(requests[0].path, "/api/resource/HD%20Ticket");
     let query = requests[0].query.as_deref().expect("a filter query");
     assert!(
-        query.contains("conversation%3Aconv-9"),
-        "the lookup filters on the conversation marker: {query}"
+        query.contains("conversation%3Acarebus%3Aconv-9"),
+        "the lookup filters on the normalised conversation marker: {query}"
     );
     assert_eq!(requests[1].method, "POST");
     assert_eq!(requests[1].path, "/api/resource/HD%20Ticket");
@@ -387,7 +387,11 @@ async fn a_retried_helpdesk_ticket_returns_the_existing_one() {
     let (base, stub) = local_server().await;
     stub.reply(
         StatusCode::OK,
-        json!({ "data": [{ "name": "HD-TICKET-0007" }] }),
+        json!({ "data": [{
+            "name": "HD-TICKET-0007",
+            "subject": "Lab network down",
+            "description": "original\n\n[conversation:carebus:conv-7]"
+        }] }),
     );
     let client = client::ServiceClient::with_frappe_token(
         &base,
