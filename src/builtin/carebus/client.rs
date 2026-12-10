@@ -371,6 +371,34 @@ impl ServiceClient {
     }
 }
 
+/// The wall-clock bound for one upstream.
+///
+/// [`DEFAULT_TIMEOUT_S`] is the reference's FAQ-era budget. Conveyor and Frappe are write
+/// paths: the first call creates a card or a document, and a 2.5 s cut is a **false failure**
+/// whose retry opens a duplicate (measured 2026-12-10 on the deployed capture connector: a
+/// ticket was created while the tool answered `[retryable] timeout`). They get their own
+/// variables, with a bound wide enough for a cold document insert.
+fn service_timeout(service: Service, get: &impl Fn(&str) -> Option<String>) -> Result<f64, String> {
+    if service == Service::StrataRag {
+        return faq_timeout(get);
+    }
+    let (var, default) = match service {
+        Service::Conveyor => ("CONVEYOR_TIMEOUT_S", 15.0),
+        Service::Helpdesk => ("HELPDESK_TIMEOUT_S", 30.0),
+        _ => return Ok(DEFAULT_TIMEOUT_S),
+    };
+    let Some(raw) = get(var).filter(|value| !value.is_empty()) else {
+        return Ok(default);
+    };
+    let secs: f64 = raw
+        .parse()
+        .map_err(|_| format!("[permanent] {var} is not a number"))?;
+    if !(0.5..=300.0).contains(&secs) {
+        return Err(format!("[permanent] {var} must be between 0.5 and 300"));
+    }
+    Ok(secs)
+}
+
 /// One upstream's client from a lookup (`from_env` at runtime, a map in tests).
 ///
 /// A missing or empty base is the reference's own refusal, never a panic; the token may be
@@ -389,11 +417,7 @@ pub fn from_lookup(
         .filter(|base| !base.is_empty())
         .ok_or_else(|| format!("[permanent] {url_var} is not set on the MCP server"))?;
     let token = get(token_var).filter(|token| !token.is_empty());
-    let timeout = if service == Service::StrataRag {
-        faq_timeout(&get)?
-    } else {
-        DEFAULT_TIMEOUT_S
-    };
+    let timeout = service_timeout(service, &get)?;
     Ok(ServiceClient::new(
         base,
         token,
@@ -430,7 +454,7 @@ pub fn helpdesk_from_lookup(
         base,
         key,
         secret,
-        Duration::from_secs_f64(DEFAULT_TIMEOUT_S),
+        Duration::from_secs_f64(service_timeout(Service::Helpdesk, get)?),
     ))
 }
 
@@ -761,5 +785,24 @@ fn truthy(value: &Value) -> bool {
         Value::String(text) => !text.is_empty(),
         Value::Array(items) => !items.is_empty(),
         Value::Object(members) => !members.is_empty(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_write_services_have_their_own_timeout() {
+        let conveyor = |key: &str| (key == "CONVEYOR_TIMEOUT_S").then(|| "20".to_owned());
+        assert_eq!(service_timeout(Service::Conveyor, &conveyor).unwrap(), 20.0);
+        assert_eq!(service_timeout(Service::Helpdesk, &|_| None).unwrap(), 30.0);
+        assert_eq!(service_timeout(Service::Conveyor, &|_| None).unwrap(), 15.0);
+        assert_eq!(
+            service_timeout(Service::DemoBackends, &|_| None).unwrap(),
+            DEFAULT_TIMEOUT_S
+        );
+        assert!(service_timeout(Service::Helpdesk, &|_| Some("0".to_owned())).is_err());
+        assert!(service_timeout(Service::Helpdesk, &|_| Some("abc".to_owned())).is_err());
     }
 }

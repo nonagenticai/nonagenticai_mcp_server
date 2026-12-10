@@ -42,6 +42,7 @@ struct Reply {
 struct Recorded {
     method: String,
     path: String,
+    query: Option<String>,
     headers: HashMap<String, String>,
     body: Vec<u8>,
 }
@@ -100,6 +101,7 @@ async fn handle(State(stub): State<Stub>, request: Request) -> Response {
         .push(Recorded {
             method: parts.method.as_str().to_owned(),
             path: parts.uri.path().to_owned(),
+            query: parts.uri.query().map(str::to_owned),
             headers,
             body,
         });
@@ -325,8 +327,9 @@ async fn a_repeated_capture_sends_the_same_key_and_card() {
 // ── CRMCAP.4 ────────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn the_helpdesk_ticket_uses_the_frappe_token_scheme() {
+async fn the_helpdesk_ticket_uses_the_frappe_token_scheme_and_marks_the_conversation() {
     let (base, stub) = local_server().await;
+    stub.reply(StatusCode::OK, json!({ "data": [] }));
     stub.reply(
         StatusCode::CREATED,
         json!({ "data": { "name": "HD-TICKET-0001", "subject": "Lab network down" } }),
@@ -342,25 +345,89 @@ async fn the_helpdesk_ticket_uses_the_frappe_token_scheme() {
         "Lab network down",
         "The wind tunnel network is unreachable since 09:00.",
         Some("kathleen@langley.example"),
+        "conv-9",
     )
     .await
     .expect("the ticket");
 
     assert_eq!(answer["ticket_id"], "HD-TICKET-0001");
+    assert_eq!(answer["replayed"], false);
     let requests = stub.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests.len(), 2, "one marker lookup, then the create");
+    assert_eq!(requests[0].method, "GET");
     // The doctype has a space in its name; the wire form is percent-encoded, which is what the
     // axum stub records from `uri.path()`.
     assert_eq!(requests[0].path, "/api/resource/HD%20Ticket");
+    let query = requests[0].query.as_deref().expect("a filter query");
+    assert!(
+        query.contains("conversation%3Aconv-9"),
+        "the lookup filters on the conversation marker: {query}"
+    );
+    assert_eq!(requests[1].method, "POST");
+    assert_eq!(requests[1].path, "/api/resource/HD%20Ticket");
     assert_eq!(
-        requests[0].headers.get("authorization").map(String::as_str),
+        requests[1].headers.get("authorization").map(String::as_str),
         Some("token api-key:api-secret"),
         "Frappe's scheme, never a bearer"
     );
-    let body = body_json(&requests[0]);
+    let body = body_json(&requests[1]);
     assert_eq!(body["subject"], "Lab network down");
     assert_eq!(body["raised_by"], "kathleen@langley.example");
+    assert!(
+        body["description"]
+            .as_str()
+            .expect("a description")
+            .contains("[conversation:conv-9]"),
+        "the marker is written: {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_retried_helpdesk_ticket_returns_the_existing_one() {
+    let (base, stub) = local_server().await;
+    stub.reply(
+        StatusCode::OK,
+        json!({ "data": [{ "name": "HD-TICKET-0007" }] }),
+    );
+    let client = client::ServiceClient::with_frappe_token(
+        &base,
+        "api-key",
+        "api-secret",
+        Duration::from_secs_f64(client::DEFAULT_TIMEOUT_S),
+    );
+    let answer = helpdesk::create_ticket(&client, "Lab network down", "again", None, "conv-7")
+        .await
+        .expect("the replay");
+
+    assert_eq!(answer["ticket_id"], "HD-TICKET-0007");
+    assert_eq!(answer["replayed"], true);
+    assert_eq!(
+        stub.requests().len(),
+        1,
+        "a retried conversation is one lookup and no create"
+    );
+}
+
+#[tokio::test]
+async fn a_prefixed_conversation_id_is_not_prefixed_twice() {
+    let (base, stub) = local_server().await;
+    for id in ["card-1", "value-1", "value-2", "value-3"] {
+        stub.reply(StatusCode::CREATED, json!({ "output": { "id": id } }));
+    }
+    let capture = Capture {
+        name: "Ada".to_owned(),
+        source: "s".to_owned(),
+        email: "e@x.test".to_owned(),
+        company_name: "c".to_owned(),
+    };
+    capture::capture_lead(&conveyor(&base), &board(), &capture, "carebus:conv-5")
+        .await
+        .expect("the capture");
+    assert_eq!(
+        key(&stub.requests()[0]),
+        "carebus:conv-5",
+        "the caller's prefixed id is used as-is"
+    );
 }
 
 // ── the configuration refusal ───────────────────────────────────────────────────────────
