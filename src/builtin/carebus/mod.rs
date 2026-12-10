@@ -1,10 +1,12 @@
 //! The care-bus builtin tools: the reference's 13 tools plus `ebook_request`, the website
-//! channel's book request, `early_access_request`, the website channel's early-access request, and
-//! `handover_request`, the website channel's handover request.
+//! channel's book request, `early_access_request`, the website channel's early-access request,
+//! `handover_request`, the website channel's handover request, the conveyor-backed capture
+//! tools (`crm_capture_lead`, `crm_add_note`, `crm_link_contact_company`) and
+//! `helpdesk_create_ticket`.
 //!
 //! Ported from the reference `src/builtin/carebus/`. Each tool keeps its reference namespace
 //! (`crm`, `order`, `delivery`, `rules`, `procedures`, `faq`, `ebook`, `early_access`,
-//! `handover`), so its wire name is
+//! `handover`, `helpdesk`), so its wire name is
 //! `{namespace}_{function}` and the scope tables in [`crate::builtin::scope`] grant it exactly
 //! as before. Every tool answers a JSON object as MCP structured content; every failure is a
 //! tool error whose text starts with `[retryable] ` or `[permanent] `.
@@ -12,6 +14,7 @@
 //! The upstream bases, tokens and timeouts come from [`client`]; a missing base refuses rather
 //! than panics, and nothing here logs a request body, an argument or a result.
 
+pub mod capture;
 pub mod client;
 pub mod crm;
 pub mod delivery;
@@ -19,6 +22,7 @@ pub mod early_access;
 pub mod ebook;
 pub mod faq;
 pub mod handover;
+pub mod helpdesk;
 pub mod order;
 pub mod procedures;
 pub mod rules;
@@ -30,6 +34,7 @@ use rmcp::model::CallToolResult;
 
 /// Register the care-bus family — the reference's `mount_carebus`.
 pub fn register(provider: &mut BuiltinProvider) {
+    capture::register(provider);
     crm::register(provider);
     order::register(provider);
     delivery::register(provider);
@@ -39,6 +44,7 @@ pub fn register(provider: &mut BuiltinProvider) {
     ebook::register(provider);
     early_access::register(provider);
     handover::register(provider);
+    helpdesk::register(provider);
 }
 
 /// The MCP success for one tool's JSON answer: the same value as text and as structured
