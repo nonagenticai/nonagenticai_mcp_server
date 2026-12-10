@@ -52,7 +52,7 @@ static PATH_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\z").expect("the path id pattern is valid")
 });
 
-/// The three upstreams a care-bus tool may call, with their env-configured base and token.
+/// The upstreams a care-bus tool may call, with their env-configured base and token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     /// The demo backends: customers, orders, payments, shipments and business rules.
@@ -61,6 +61,14 @@ pub enum Service {
     StrataRag,
     /// carebus-api: the procedure store behind `procedures_get_procedure`.
     CarebusApi,
+    /// conveyor's action API: the CRM write path behind the capture tools.
+    Conveyor,
+    /// Frappe Helpdesk: the ticket resource behind `helpdesk_create_ticket`.
+    ///
+    /// Frappe does not use a bearer: its client is built by [`helpdesk_from_lookup`], which
+    /// reads the key and secret pair. [`Service::env_names`] still names the URL and the
+    /// secret so a missing configuration is reported with the variable a reader must set.
+    Helpdesk,
 }
 
 impl Service {
@@ -70,8 +78,21 @@ impl Service {
             Self::DemoBackends => ("DEMO_BACKENDS_URL", "DEMO_BACKENDS_TOKEN"),
             Self::StrataRag => ("STRATA_RAG_URL", "STRATA_RAG_TOKEN"),
             Self::CarebusApi => ("CAREBUS_API_URL", "CAREBUS_API_TOKEN"),
+            Self::Conveyor => ("CONVEYOR_URL", "CONVEYOR_TOKEN"),
+            Self::Helpdesk => ("HELPDESK_URL", "HELPDESK_API_SECRET"),
         }
     }
+}
+
+/// How a client authenticates.
+///
+/// Frappe's resource API uses `Authorization: token <api_key>:<api_secret>`, not a bearer;
+/// keeping the two schemes apart here is what stops a Helpdesk credential being sent to
+/// conveyor (or a conveyor licence being sent to Frappe) by a future caller's mistake.
+#[derive(Clone)]
+enum Auth {
+    Bearer(String),
+    Frappe { key: String, secret: String },
 }
 
 /// One upstream: a trimmed base URL, an optional bearer token, an optional tenant and one
@@ -82,18 +103,25 @@ impl Service {
 #[derive(Clone)]
 pub struct ServiceClient {
     base_url: String,
-    token: Option<String>,
+    auth: Option<Auth>,
     /// `X-Tenant-Id`: set only on a licence caller's own strata_rag client.
     tenant_id: Option<String>,
     timeout: Duration,
 }
 
-/// Redacts the bearer token, so a `?client` log line cannot carry a strata-rag licence.
+/// Redacts the credential, so a `?client` log line cannot carry a strata-rag licence or a
+/// Helpdesk key.
 impl std::fmt::Debug for ServiceClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ServiceClient")
             .field("base_url", &self.base_url)
-            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field(
+                "auth",
+                &self.auth.as_ref().map(|auth| match auth {
+                    Auth::Bearer(_) => "bearer <redacted>",
+                    Auth::Frappe { .. } => "frappe token <redacted>",
+                }),
+            )
             .field("tenant_id", &self.tenant_id)
             .field("timeout", &self.timeout)
             .finish()
@@ -124,12 +152,31 @@ fn encode_query(params: &[(&str, &str)]) -> String {
 }
 
 impl ServiceClient {
-    /// One client over an explicit base, token and timeout (`set_client`'s test seam).
+    /// One client over an explicit base, bearer token and timeout (`set_client`'s test seam).
     pub fn new(base_url: impl Into<String>, token: Option<String>, timeout: Duration) -> Self {
         let base_url: String = base_url.into();
         Self {
             base_url: base_url.trim_end_matches('/').to_owned(),
-            token: token.filter(|token| !token.is_empty()),
+            auth: token.filter(|token| !token.is_empty()).map(Auth::Bearer),
+            tenant_id: None,
+            timeout,
+        }
+    }
+
+    /// One client over an explicit base under Frappe's `token key:secret` scheme.
+    pub fn with_frappe_token(
+        base_url: impl Into<String>,
+        key: impl Into<String>,
+        secret: impl Into<String>,
+        timeout: Duration,
+    ) -> Self {
+        let base_url: String = base_url.into();
+        Self {
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            auth: Some(Auth::Frappe {
+                key: key.into(),
+                secret: secret.into(),
+            }),
             tenant_id: None,
             timeout,
         }
@@ -139,7 +186,7 @@ impl ServiceClient {
     /// strata-rag token and the tenant it names. The deployment's base and timeout stay.
     fn forwarded(self, token: String, tenant_id: Option<String>) -> Self {
         Self {
-            token: Some(token),
+            auth: Some(Auth::Bearer(token)),
             tenant_id: tenant_id.filter(|tenant| !tenant.is_empty()),
             ..self
         }
@@ -250,8 +297,11 @@ impl ServiceClient {
         path: &str,
     ) -> reqwest::RequestBuilder {
         let request = client.request(method, format!("{}{path}", self.base_url));
-        let request = match &self.token {
-            Some(token) => request.header("Authorization", format!("Bearer {token}")),
+        let request = match &self.auth {
+            Some(Auth::Bearer(token)) => request.header("Authorization", format!("Bearer {token}")),
+            Some(Auth::Frappe { key, secret }) => {
+                request.header("Authorization", format!("token {key}:{secret}"))
+            }
             None => request,
         };
         match &self.tenant_id {
@@ -329,6 +379,11 @@ pub fn from_lookup(
     service: Service,
     get: impl Fn(&str) -> Option<String>,
 ) -> Result<ServiceClient, String> {
+    // Frappe is not a bearer backend: the generic path would send the API secret as a bearer.
+    // Route every caller through the scheme-aware constructor instead.
+    if service == Service::Helpdesk {
+        return helpdesk_from_lookup(&get);
+    }
     let (url_var, token_var) = service.env_names();
     let base = get(url_var)
         .filter(|base| !base.is_empty())
@@ -348,7 +403,45 @@ pub fn from_lookup(
 
 /// One upstream's client from the process environment.
 pub fn from_env(service: Service) -> Result<ServiceClient, String> {
-    from_lookup(service, |key| std::env::var(key).ok())
+    match service {
+        Service::Helpdesk => helpdesk_from_lookup(&|key| std::env::var(key).ok()),
+        _ => from_lookup(service, |key| std::env::var(key).ok()),
+    }
+}
+
+/// Frappe Helpdesk from a lookup: the base, then the `key:secret` pair its resource API needs.
+///
+/// The two halves are read separately so a missing half is named by its own variable rather
+/// than as one opaque credential.
+pub fn helpdesk_from_lookup(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<ServiceClient, String> {
+    let (url_var, _) = Service::Helpdesk.env_names();
+    let base = get(url_var)
+        .filter(|base| !base.is_empty())
+        .ok_or_else(|| format!("[permanent] {url_var} is not set on the MCP server"))?;
+    let key = get("HELPDESK_API_KEY")
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| "[permanent] HELPDESK_API_KEY is not set on the MCP server".to_owned())?;
+    let secret = get("HELPDESK_API_SECRET")
+        .filter(|secret| !secret.is_empty())
+        .ok_or_else(|| "[permanent] HELPDESK_API_SECRET is not set on the MCP server".to_owned())?;
+    Ok(ServiceClient::with_frappe_token(
+        base,
+        key,
+        secret,
+        Duration::from_secs_f64(DEFAULT_TIMEOUT_S),
+    ))
+}
+
+/// conveyor's action API (the CRM write path).
+pub fn conveyor() -> Result<ServiceClient, String> {
+    from_env(Service::Conveyor)
+}
+
+/// Frappe Helpdesk (the ticket resource).
+pub fn helpdesk() -> Result<ServiceClient, String> {
+    from_env(Service::Helpdesk)
 }
 
 /// The demo backends (customers, orders, payments, shipments, rules).

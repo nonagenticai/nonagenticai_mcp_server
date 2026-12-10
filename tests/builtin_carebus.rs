@@ -449,6 +449,65 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
                 "required": ["order_id", "category"],
             }),
         ),
+        (
+            "crm_capture_lead",
+            "Capture a website prospect as a CRM lead: create the card and set its source, email and company name. Retry with the same conversation_id to finish a partial capture.",
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "name": {"type": "string"},
+                    "source": {"type": "string"},
+                    "email": {"type": "string"},
+                    "company_name": {"type": "string"},
+                    "conversation_id": {"type": "string"},
+                },
+                "required": ["name", "source", "email", "company_name", "conversation_id"],
+            }),
+        ),
+        (
+            "crm_add_note",
+            "Append a note to a CRM card. The same conversation_id replays one note.",
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "card_id": {"type": "string"},
+                    "note": {"type": "string"},
+                    "conversation_id": {"type": "string"},
+                },
+                "required": ["card_id", "note", "conversation_id"],
+            }),
+        ),
+        (
+            "crm_link_contact_company",
+            "Link a lead to its contact and its company. The same conversation_id replays both edges.",
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "lead_id": {"type": "string"},
+                    "contact_id": {"type": "string"},
+                    "company_id": {"type": "string"},
+                    "conversation_id": {"type": "string"},
+                },
+                "required": ["lead_id", "contact_id", "company_id", "conversation_id"],
+            }),
+        ),
+        (
+            "helpdesk_create_ticket",
+            "Open a Helpdesk ticket as the service user.",
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "subject": {"type": "string"},
+                    "description": {"type": "string"},
+                    "raised_by": {"type": "string"},
+                },
+                "required": ["subject", "description"],
+            }),
+        ),
     ]
 }
 
@@ -462,19 +521,23 @@ async fn the_registry_is_the_reference_contract_plus_the_extensions() {
     assert_eq!(
         tools.len(),
         expected.len(),
-        "the care-bus contract is the reference's 13 tools plus ebook_request, early_access_request and handover_request"
+        "the care-bus contract is the reference's 13 tools plus ebook_request, early_access_request, handover_request, the three conveyor capture tools and helpdesk_create_ticket"
     );
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(
         names,
         [
+            "crm_add_note",
+            "crm_capture_lead",
             "crm_get_start_data",
+            "crm_link_contact_company",
             "crm_verify_customer",
             "delivery_track_shipment",
             "early_access_request",
             "ebook_request",
             "faq_ask",
             "handover_request",
+            "helpdesk_create_ticket",
             "order_create_rma",
             "order_create_warranty_claim",
             "order_get_order",
