@@ -24,31 +24,69 @@ use super::{schema, success};
 /// The doctype's route. Frappe exposes every doctype as `/api/resource/<Doctype>`.
 const TICKETS: &str = "/api/resource/HD Ticket";
 
-/// The conversation marker written into a ticket's description.
+/// The conversation marker written into a ticket's description. The id is normalised exactly
+/// as the capture tools' keys are, so a caller that passes the prefixed form and one that does
+/// not still name the same conversation.
 fn marker(conversation_id: &str) -> String {
-    format!("[conversation:{conversation_id}]")
+    format!(
+        "[conversation:{}]",
+        super::capture::conversation_key(conversation_id)
+    )
 }
 
-/// The ticket this conversation already opened, if any.
-async fn existing(service: &ServiceClient, conversation: &str) -> Result<Option<String>, String> {
-    let filters = json!([["description", "like", format!("%{}%", marker(conversation))]]);
+/// Escape LIKE metacharacters so a caller-supplied id cannot widen the lookup (`_` matches any
+/// character, `%` any run). The coarse filter is then checked exactly against the marker below.
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// The ticket this conversation already opened, as `(name, subject)`.
+async fn existing(
+    service: &ServiceClient,
+    conversation_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    let exact = marker(conversation_id);
+    let filters = json!([["description", "like", format!("%{}%", escape_like(&exact))]]);
     let found = service
         .get(
             TICKETS,
             &[
                 ("filters", filters.to_string()),
-                ("fields", "[\"name\"]".to_owned()),
-                ("limit", "1".to_owned()),
+                (
+                    "fields",
+                    "[\"name\",\"subject\",\"description\"]".to_owned(),
+                ),
+                ("limit", "5".to_owned()),
             ],
         )
         .await?;
-    Ok(found
+    let empty = Vec::new();
+    let rows = found
         .get("data")
         .and_then(Value::as_array)
-        .and_then(|rows| rows.first())
-        .and_then(|row| row.get("name"))
-        .and_then(Value::as_str)
-        .map(str::to_owned))
+        .unwrap_or(&empty);
+    for row in rows {
+        let description = row
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !description.contains(&exact) {
+            continue;
+        }
+        let Some(name) = row.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let subject = row
+            .get("subject")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        return Ok(Some((name.to_owned(), subject)));
+    }
+    Ok(None)
 }
 
 /// Create one HD Ticket for a conversation, or return the one that conversation already made.
@@ -62,10 +100,10 @@ pub async fn create_ticket(
     raised_by: Option<&str>,
     conversation_id: &str,
 ) -> Result<Value, String> {
-    if let Some(id) = existing(service, conversation_id).await? {
+    if let Some((id, existing_subject)) = existing(service, conversation_id).await? {
         return Ok(json!({
             "ticket_id": id,
-            "subject": subject,
+            "subject": existing_subject,
             "replayed": true,
         }));
     }

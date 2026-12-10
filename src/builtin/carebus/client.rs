@@ -804,5 +804,8 @@ mod tests {
         );
         assert!(service_timeout(Service::Helpdesk, &|_| Some("0".to_owned())).is_err());
         assert!(service_timeout(Service::Helpdesk, &|_| Some("abc".to_owned())).is_err());
+        // StrataRag keeps its own FAQ variable, not the write-path defaults.
+        let strata = |key: &str| (key == "FAQ_TIMEOUT_S").then(|| "280".to_owned());
+        assert_eq!(service_timeout(Service::StrataRag, &strata).unwrap(), 280.0);
     }
 }

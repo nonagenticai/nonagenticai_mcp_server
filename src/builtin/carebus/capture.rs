@@ -93,7 +93,7 @@ fn card_id(output: &Value) -> Result<String, String> {
 /// A conversation's key prefix. The identifier is the caller's, so a retried turn reuses it;
 /// an id that already carries the prefix is not prefixed twice (the deployed proof measured
 /// `carebus:carebus:…` when the caller passed the prefixed form).
-fn conversation_key(conversation_id: &str) -> String {
+pub(crate) fn conversation_key(conversation_id: &str) -> String {
     if conversation_id.starts_with("carebus:") {
         conversation_id.to_owned()
     } else {

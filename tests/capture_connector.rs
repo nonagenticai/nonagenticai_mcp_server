@@ -377,7 +377,7 @@ async fn the_helpdesk_ticket_uses_the_frappe_token_scheme_and_marks_the_conversa
         body["description"]
             .as_str()
             .expect("a description")
-            .contains("[conversation:conv-9]"),
+            .contains("[conversation:carebus:conv-9]"),
         "the marker is written: {body}"
     );
 }
@@ -428,6 +428,57 @@ async fn a_prefixed_conversation_id_is_not_prefixed_twice() {
         "carebus:conv-5",
         "the caller's prefixed id is used as-is"
     );
+}
+
+#[tokio::test]
+async fn a_like_metacharacter_does_not_match_another_conversation() {
+    let (base, stub) = local_server().await;
+    // A ticket for conv-9 exists; the caller's id is conv_9. `_` in LIKE would match `-`,
+    // so the coarse filter returns the row — the exact marker check must reject it.
+    stub.reply(
+        StatusCode::OK,
+        json!({ "data": [{
+            "name": "HD-TICKET-0009",
+            "subject": "other",
+            "description": "[conversation:carebus:conv-9]"
+        }] }),
+    );
+    stub.reply(
+        StatusCode::CREATED,
+        json!({ "data": { "name": "HD-TICKET-0010" } }),
+    );
+    let client = client::ServiceClient::with_frappe_token(
+        &base,
+        "api-key",
+        "api-secret",
+        Duration::from_secs_f64(client::DEFAULT_TIMEOUT_S),
+    );
+    let answer = helpdesk::create_ticket(&client, "s", "d", None, "conv_9")
+        .await
+        .expect("the ticket");
+    assert_eq!(
+        answer["ticket_id"], "HD-TICKET-0010",
+        "a new ticket, not conv-9's"
+    );
+    assert_eq!(answer["replayed"], false);
+    assert_eq!(stub.requests().len(), 2, "lookup then create");
+}
+
+#[tokio::test]
+async fn a_failed_lookup_creates_nothing() {
+    let (base, stub) = local_server().await;
+    stub.reply(StatusCode::INTERNAL_SERVER_ERROR, json!({ "exc": "boom" }));
+    let client = client::ServiceClient::with_frappe_token(
+        &base,
+        "api-key",
+        "api-secret",
+        Duration::from_secs_f64(client::DEFAULT_TIMEOUT_S),
+    );
+    let error = helpdesk::create_ticket(&client, "s", "d", None, "conv-1")
+        .await
+        .expect_err("a failed lookup is an error");
+    assert!(error.starts_with("[retryable]"), "{error}");
+    assert_eq!(stub.requests().len(), 1, "no create after a failed lookup");
 }
 
 // ── the configuration refusal ───────────────────────────────────────────────────────────
