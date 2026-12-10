@@ -496,7 +496,7 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "helpdesk_create_ticket",
-            "Open a Helpdesk ticket as the service user.",
+            "Open a Helpdesk ticket as the service user. The same conversation_id returns the ticket that conversation already opened instead of a duplicate.",
             json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -504,8 +504,9 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
                     "subject": {"type": "string"},
                     "description": {"type": "string"},
                     "raised_by": {"type": "string"},
+                    "conversation_id": {"type": "string"},
                 },
-                "required": ["subject", "description"],
+                "required": ["subject", "description", "conversation_id"],
             }),
         ),
     ]

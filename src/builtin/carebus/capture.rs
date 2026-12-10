@@ -90,9 +90,15 @@ fn card_id(output: &Value) -> Result<String, String> {
         .ok_or_else(|| "[permanent] cards.create returned no card id".to_owned())
 }
 
-/// A conversation's key prefix. The identifier is the caller's, so a retried turn reuses it.
-fn conversation_key(conversation_id: &str) -> String {
-    format!("carebus:{conversation_id}")
+/// A conversation's key prefix. The identifier is the caller's, so a retried turn reuses it;
+/// an id that already carries the prefix is not prefixed twice (the deployed proof measured
+/// `carebus:carebus:…` when the caller passed the prefixed form).
+pub(crate) fn conversation_key(conversation_id: &str) -> String {
+    if conversation_id.starts_with("carebus:") {
+        conversation_id.to_owned()
+    } else {
+        format!("carebus:{conversation_id}")
+    }
 }
 
 /// A capture request's three fields, as the tool received them.
