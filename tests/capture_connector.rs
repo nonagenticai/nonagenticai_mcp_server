@@ -350,7 +350,9 @@ async fn the_helpdesk_ticket_uses_the_frappe_token_scheme() {
     let requests = stub.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "POST");
-    assert_eq!(requests[0].path, "/api/resource/HD Ticket");
+    // The doctype has a space in its name; the wire form is percent-encoded, which is what the
+    // axum stub records from `uri.path()`.
+    assert_eq!(requests[0].path, "/api/resource/HD%20Ticket");
     assert_eq!(
         requests[0].headers.get("authorization").map(String::as_str),
         Some("token api-key:api-secret"),
