@@ -49,17 +49,15 @@ async fn existing(
     conversation_id: &str,
 ) -> Result<Option<(String, String)>, String> {
     let exact = marker(conversation_id);
-    let filters = json!([["description", "like", format!("%{}%", escape_like(&exact))]]);
+    let filters =
+        json!([["description", "like", format!("%{}%", escape_like(&exact))]]).to_string();
     let found = service
         .get(
             TICKETS,
             &[
-                ("filters", filters.to_string()),
-                (
-                    "fields",
-                    "[\"name\",\"subject\",\"description\"]".to_owned(),
-                ),
-                ("limit", "5".to_owned()),
+                ("filters", filters.as_str()),
+                ("fields", "[\"name\",\"subject\",\"description\"]"),
+                ("limit", "5"),
             ],
         )
         .await?;
