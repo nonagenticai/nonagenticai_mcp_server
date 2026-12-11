@@ -901,7 +901,7 @@ fn number(document: &Document, object: &Object) -> Option<f64> {
     let (_, object) = dereference(document, object);
     match object {
         Object::Integer(value) => Some(*value as f64),
-        Object::Real(value) => Some(f64::from(*value)),
+        Object::Real(value) => Some(*value),
         _ => None,
     }
 }
