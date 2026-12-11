@@ -60,7 +60,7 @@ percent-encoding = "2.3.2"
 # owns the object model, stream decoding and the page tree. Pinned exactly, like its
 # neighbours: the fixture gate is byte parity with one pypdf release, and a parser change must
 # be a deliberate bump rather than a silent patch release.
-lopdf = "=0.47.0"
+lopdf = "=0.48.0"
 # The worker's backend boundary is a trait the controller holds as `dyn Backend`; AFIT is not
 # dyn-compatible, so the object-safe form comes from this crate.
 async-trait = "0.1.89"
