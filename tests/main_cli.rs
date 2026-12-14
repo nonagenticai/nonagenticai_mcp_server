@@ -326,7 +326,12 @@ async fn adopt_stamps_only_what_is_absent_and_a_rerun_is_a_no_op() {
     let fixture = Database::new(true).await;
     let url = fixture.url.as_str();
     let embedded = db::MIGRATOR.iter().count();
-    assert!(embedded >= 2, "the embedded migrations are missing");
+    let cutoff = mcp_server_rs::grant::BASELINE_CUTOFF;
+    let baseline = db::MIGRATOR
+        .iter()
+        .filter(|migration| migration.version <= cutoff)
+        .count();
+    assert!(baseline >= 2, "the baseline migrations are missing");
     // The live database is alembic's: the whole schema, no sqlx history at all.
     sqlx::query("DELETE FROM _sqlx_migrations")
         .execute(&fixture.pool)
@@ -337,16 +342,17 @@ async fn adopt_stamps_only_what_is_absent_and_a_rerun_is_a_no_op() {
     assert!(first.status.success(), "{}", stderr(&first));
     assert!(
         stdout(&first).contains(&format!(
-            "adopt-schema: {embedded} stamped, 0 already applied"
+            "adopt-schema: {baseline} stamped, 0 already applied, {} pending",
+            embedded - baseline
         )),
         "{}",
         stdout(&first)
     );
 
-    // sqlx itself is the judge of the shape: the stamp is read back column by column, and its own
-    // migrator then runs over it as a no-op instead of re-executing the baseline.
+    // sqlx itself is the judge of the shape: the baseline stamps are read back column by column,
+    // and its own migrator then executes every newer migration instead of re-running the baseline.
     let stamped = stamps(&fixture.pool).await;
-    assert_eq!(stamped.len(), embedded);
+    assert_eq!(stamped.len(), baseline);
     for (row, migration) in stamped.iter().zip(db::MIGRATOR.iter()) {
         assert_eq!(row.0, migration.version);
         assert_eq!(row.1, migration.description.as_ref());
@@ -356,43 +362,50 @@ async fn adopt_stamps_only_what_is_absent_and_a_rerun_is_a_no_op() {
     }
     db::migrate(&fixture.pool)
         .await
-        .expect("sqlx accepts the stamp: the migrator is a no-op");
+        .expect("sqlx accepts the stamp and runs what adopt left pending");
+    let after = stamps(&fixture.pool).await;
+    assert_eq!(after.len(), embedded);
+    for (row, migration) in after.iter().zip(db::MIGRATOR.iter()) {
+        assert_eq!(row.0, migration.version);
+        assert_eq!(row.1, migration.description.as_ref());
+        assert!(row.2, "success");
+        assert_eq!(row.3, migration.checksum.as_ref());
+    }
+    db::migrate(&fixture.pool)
+        .await
+        .expect("a second migrator run is a no-op");
     assert_eq!(
         stamps(&fixture.pool).await,
-        stamped,
+        after,
         "a no-op migrator run changed the history"
     );
 
-    // The DATABASE_MIGRATE_URL path, and "only what is absent": one row removed, one stamped, and
-    // the row that was already there left alone.
-    let newest = db::MIGRATOR
-        .iter()
-        .map(|migration| migration.version)
-        .max()
-        .expect("a migration");
+    // The DATABASE_MIGRATE_URL path, and "only what is absent": one baseline row removed, one
+    // stamped, and the rows that were already there left alone; newer migrations stay pending.
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
-        .bind(newest)
+        .bind(1_i64)
         .execute(&fixture.pool)
         .await
-        .expect("remove one stamp");
+        .expect("remove one baseline stamp");
     let second = run(&["--adopt-schema"], &[("DATABASE_MIGRATE_URL", url)], url);
     assert!(second.status.success(), "{}", stderr(&second));
     assert!(
         stdout(&second).contains(&format!(
-            "adopt-schema: 1 stamped, {} already applied",
-            embedded - 1
+            "adopt-schema: 1 stamped, {} already applied, {} pending",
+            baseline - 1,
+            embedded - baseline
         )),
         "{}",
         stdout(&second)
     );
     assert!(
-        stdout(&second).contains(&format!("stamped {newest} (")),
+        stdout(&second).contains("stamped 1 ("),
         "{}",
         stdout(&second)
     );
     assert_eq!(
         stamps(&fixture.pool).await,
-        stamped,
+        after,
         "the re-stamped row is the one sqlx writes"
     );
     fixture.finish(&[]).await;
