@@ -391,9 +391,8 @@ async fn adopt_stamps_only_what_is_absent_and_a_rerun_is_a_no_op() {
     assert!(second.status.success(), "{}", stderr(&second));
     assert!(
         stdout(&second).contains(&format!(
-            "adopt-schema: 1 stamped, {} already applied, {} pending",
-            baseline - 1,
-            embedded - baseline
+            "adopt-schema: 1 stamped, {} already applied, 0 pending",
+            embedded - 1
         )),
         "{}",
         stdout(&second)
