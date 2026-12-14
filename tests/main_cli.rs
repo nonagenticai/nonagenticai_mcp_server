@@ -409,10 +409,9 @@ async fn adopt_never_stamps_a_migration_newer_than_the_baseline() {
         .iter()
         .map(|migration| migration.version)
         .collect();
-    assert_eq!(
-        versions,
-        vec![1, 2],
-        "this test is written for the 0001/0002 baseline"
+    assert!(
+        versions.len() >= 2 && versions[0] == 1,
+        "the test needs the 0001 baseline and at least one newer migration: {versions:?}"
     );
     // The live database is alembic's: the whole schema, no sqlx history at all.
     sqlx::query("DELETE FROM _sqlx_migrations")
@@ -420,7 +419,7 @@ async fn adopt_never_stamps_a_migration_newer_than_the_baseline() {
         .await
         .expect("clear the sqlx history");
 
-    // A cutoff that leaves 0002 to the migrator: reported, and not stamped.
+    // A cutoff that leaves every later migration to the migrator: reported, and not stamped.
     let report = mcp_server_rs::grant::adopt_schema_until(url, 1)
         .await
         .expect("adopt the baseline");
@@ -432,7 +431,7 @@ async fn adopt_never_stamps_a_migration_newer_than_the_baseline() {
             .collect::<Vec<_>>(),
         vec![1]
     );
-    assert_eq!(report.pending, vec![2]);
+    assert_eq!(report.pending, versions[1..].to_vec());
     assert_eq!(
         stamps(&fixture.pool)
             .await
@@ -440,7 +439,7 @@ async fn adopt_never_stamps_a_migration_newer_than_the_baseline() {
             .map(|row| row.0)
             .collect::<Vec<_>>(),
         vec![1],
-        "0002 is newer than the cutoff and must not be stamped"
+        "migrations newer than the cutoff must not be stamped"
     );
 
     // The migrator then EXECUTES it — 0002's `INSERT ... ON CONFLICT DO NOTHING` against the
