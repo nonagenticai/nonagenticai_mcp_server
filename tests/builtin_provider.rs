@@ -560,3 +560,87 @@ async fn an_audit_failure_never_fails_the_tool_call() {
     );
     fixture.finish().await;
 }
+
+/// A provider with the website action tools plus a non-website crm tool.
+fn website_tools() -> BuiltinProvider {
+    let mut provider = BuiltinProvider::new();
+    provider.register(BuiltinTool::new(
+        "crm",
+        "capture_lead",
+        "Synthetic website lead capture",
+        empty_schema(),
+        text_handler("captured"),
+    ));
+    provider.register(BuiltinTool::new(
+        "crm",
+        "demo",
+        "Synthetic non-website crm tool",
+        empty_schema(),
+        text_handler("ok"),
+    ));
+    provider.register(BuiltinTool::new(
+        "ebook",
+        "request",
+        "Synthetic website ebook request",
+        empty_schema(),
+        text_handler("requested"),
+    ));
+    provider
+}
+
+#[tokio::test]
+async fn an_agent_licence_lists_and_calls_only_the_website_tools() {
+    let fixture = Fixture::new().await;
+    let agent = licence_principal(
+        "agent",
+        SubjectKind::Tenant,
+        &format!("svc:{}:agent", support::TENANT_A),
+    );
+    let app = builtin_app(fixture.state(), agent, Some(website_tools()));
+
+    let (status, _, listing) = mcp_post(&app, None, tools_list(None)).await;
+    assert_eq!(status, StatusCode::OK, "{listing}");
+    let names: Vec<&str> = listing["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["crm_capture_lead", "ebook_request"],
+        "{listing}"
+    );
+
+    let (_, _, reply) = mcp_post(&app, None, tools_call("crm_capture_lead", json!({}))).await;
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    assert_eq!(reply["result"]["content"][0]["text"], json!("captured"));
+
+    let (_, _, reply) = mcp_post(&app, None, tools_call("crm_demo", json!({}))).await;
+    assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        json!(DENIED_MESSAGE),
+        "{reply}"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn the_care_bus_licence_still_sees_the_whole_crm_namespace() {
+    let fixture = Fixture::new().await;
+    let app = builtin_app(fixture.state(), carebus_licence(), Some(website_tools()));
+    let (_, _, listing) = mcp_post(&app, None, tools_list(None)).await;
+    let names: Vec<&str> = listing["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["crm_capture_lead", "crm_demo", "ebook_request"],
+        "{listing}"
+    );
+    fixture.finish().await;
+}
