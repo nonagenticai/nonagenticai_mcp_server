@@ -37,10 +37,20 @@ pub const CAREBUS_RESEARCHER: &str = "carebus-researcher";
 pub const CAREBUS_LICENCE_APP: &str = "care-bus";
 /// The licence application whose tenant-level callers author tools with the builder toolkit.
 pub const MCP_LICENCE_APP: &str = "mcp";
+/// The agent platform's licence application: tenant-level callers get the website action tools.
+pub const AGENT_LICENCE_APP: &str = "agent";
 /// Prefixed so no `azp` can name a licence scope.
 pub const LICENCE_SCOPE_PREFIX: &str = "licence:";
 /// The builder's scope key (`LICENCE_SCOPE_PREFIX + MCP_LICENCE_APP`).
 pub const MCP_LICENCE_SCOPE: &str = "licence:mcp";
+/// The agent platform's scope key (`LICENCE_SCOPE_PREFIX + AGENT_LICENCE_APP`).
+pub const AGENT_LICENCE_SCOPE: &str = "licence:agent";
+/// The exact builtin tools an `agent` tenant licence may use: website lead capture and the
+/// ebook request. Deliberately an exact allowlist, not the whole care-bus `crm`/`ebook`
+/// namespaces, so the agent platform cannot read customers or orders through this surface.
+pub const AGENT_LICENCE_TOOLS: &[&str] = &["crm_capture_lead", "ebook_request"];
+/// The agent licence grants no whole namespace (its tools are named in [`AGENT_LICENCE_TOOLS`]).
+pub const AGENT_LICENCE_NAMESPACES: &[&str] = &[];
 
 /// The ten care-bus family namespaces (the reference's 13 tools; the port adds `ebook_request`,
 /// `early_access_request`, `handover_request`, the conveyor capture tools and
@@ -89,7 +99,19 @@ pub const PRINCIPAL_SCOPES: &[(&str, &[&str])] = &[
 pub const LICENCE_SCOPES: &[(&str, &[&str])] = &[
     (CAREBUS_LICENCE_APP, CAREBUS_LICENCE_NAMESPACES),
     (MCP_LICENCE_APP, BUILDER_NAMESPACES),
+    (AGENT_LICENCE_APP, AGENT_LICENCE_NAMESPACES),
 ];
+
+/// Whether `scope` may use the builtin tool `wire` in namespace `tool_scope`.
+///
+/// Every scope keeps the reference's namespace rule except the agent platform's licence,
+/// which is limited to the exact tool names in [`AGENT_LICENCE_TOOLS`].
+pub fn allows(scope: &str, tool_scope: &str, wire: &str) -> bool {
+    if scope == AGENT_LICENCE_SCOPE {
+        return AGENT_LICENCE_TOOLS.contains(&wire);
+    }
+    namespaces(scope).contains(&tool_scope)
+}
 
 /// The namespaces one scope key grants, by the reference's `SCOPES` lookup. An unknown or
 /// empty scope grants nothing.
@@ -137,6 +159,8 @@ pub enum CallerKind {
     KeycloakService,
     /// A tenant authoring its own tools with the builder toolkit.
     TenantAuthor,
+    /// The agent platform's tenant licence without a binding (website action tools).
+    AgentLicence,
 }
 
 impl CallerKind {
@@ -146,13 +170,14 @@ impl CallerKind {
             Self::CarebusLicence => "carebus_licence",
             Self::KeycloakService => "keycloak_service",
             Self::TenantAuthor => "tenant_author",
+            Self::AgentLicence => "agent_licence",
         }
     }
 
     /// The `auth_method` column value: a licence is `license`, a Keycloak token `keycloak`.
     pub fn auth_method(self) -> &'static str {
         match self {
-            Self::CarebusLicence | Self::TenantAuthor => "license",
+            Self::CarebusLicence | Self::TenantAuthor | Self::AgentLicence => "license",
             Self::KeycloakService => "keycloak",
         }
     }
@@ -234,10 +259,10 @@ impl BuiltinCaller {
                 // The authority's own report, including a missing `subject_kind` — which the
                 // reference gives no scope (`scope.py:95`). Never inferred from the subject.
                 let scope = licence_scope(Some(facts.app.as_str()), facts.subject_kind);
-                let kind = if facts.app == MCP_LICENCE_APP {
-                    CallerKind::TenantAuthor
-                } else {
-                    CallerKind::CarebusLicence
+                let kind = match facts.app.as_str() {
+                    MCP_LICENCE_APP => CallerKind::TenantAuthor,
+                    AGENT_LICENCE_APP => CallerKind::AgentLicence,
+                    _ => CallerKind::CarebusLicence,
                 };
                 (kind, scope)
             }
@@ -284,10 +309,10 @@ fn classify(subject: &str) -> (CallerKind, String) {
         .map(|(_, app)| app);
     if let Some(app) = app {
         let scope = licence_scope(Some(app), Some(SubjectKind::Tenant));
-        let kind = if app == MCP_LICENCE_APP {
-            CallerKind::TenantAuthor
-        } else {
-            CallerKind::CarebusLicence
+        let kind = match app {
+            MCP_LICENCE_APP => CallerKind::TenantAuthor,
+            AGENT_LICENCE_APP => CallerKind::AgentLicence,
+            _ => CallerKind::CarebusLicence,
         };
         return (kind, scope);
     }
@@ -309,9 +334,28 @@ mod tests {
         assert_eq!(namespaces(CAREBUS_RESEARCHER), RESEARCHER_NAMESPACES);
         assert_eq!(namespaces(MCP_LICENCE_SCOPE), BUILDER_NAMESPACES);
         assert_eq!(namespaces("licence:care-bus"), CAREBUS_LICENCE_NAMESPACES);
+        assert!(namespaces(AGENT_LICENCE_SCOPE).is_empty());
         for scope in ["", "unknown-client", "licence:unknown", "care-bus"] {
             assert!(namespaces(scope).is_empty(), "{scope}");
         }
+    }
+
+    #[test]
+    fn the_agent_licence_allows_only_the_website_tools() {
+        assert_eq!(
+            licence_scope(Some(AGENT_LICENCE_APP), Some(SubjectKind::Tenant)),
+            AGENT_LICENCE_SCOPE
+        );
+        assert_eq!(
+            licence_scope(Some(AGENT_LICENCE_APP), Some(SubjectKind::Member)),
+            ""
+        );
+        assert!(allows(AGENT_LICENCE_SCOPE, "crm", "crm_capture_lead"));
+        assert!(allows(AGENT_LICENCE_SCOPE, "ebook", "ebook_request"));
+        assert!(!allows(AGENT_LICENCE_SCOPE, "crm", "crm_verify_customer"));
+        assert!(!allows(AGENT_LICENCE_SCOPE, "order", "order_list"));
+        assert!(!allows("", "crm", "crm_capture_lead"));
+        assert!(allows("licence:care-bus", "crm", "crm_verify_customer"));
     }
 
     #[test]
@@ -323,6 +367,10 @@ mod tests {
         assert_eq!(
             licence_scope(Some(MCP_LICENCE_APP), Some(SubjectKind::Tenant)),
             MCP_LICENCE_SCOPE
+        );
+        assert_eq!(
+            licence_scope(Some(AGENT_LICENCE_APP), Some(SubjectKind::Tenant)),
+            AGENT_LICENCE_SCOPE
         );
         assert_eq!(
             licence_scope(Some(CAREBUS_LICENCE_APP), Some(SubjectKind::Member)),
@@ -380,6 +428,14 @@ mod tests {
 
         let member_author = facts_principal(MCP_LICENCE_APP, SubjectKind::Member, "svc:t:mcp");
         assert_eq!(BuiltinCaller::from_principal(&member_author).scope, "");
+
+        // The agent platform's tenant licence is its own caller kind, still tenant-only.
+        let agent = facts_principal(AGENT_LICENCE_APP, SubjectKind::Tenant, "svc:t:agent");
+        let caller = BuiltinCaller::from_principal(&agent);
+        assert_eq!(caller.scope, AGENT_LICENCE_SCOPE);
+        assert_eq!(caller.kind, CallerKind::AgentLicence);
+        let agent_member = facts_principal(AGENT_LICENCE_APP, SubjectKind::Member, "svc:t:agent");
+        assert_eq!(BuiltinCaller::from_principal(&agent_member).scope, "");
 
         // A payload with no `subject_kind` gets NOTHING, even when the subject has the `svc:`
         // shape the tenant licence carries — the reference's own rule (`scope.py:95`).

@@ -42,8 +42,8 @@ pub trait LicenceAuthority: Send + Sync {
 
     /// Raw introspection, the reference's `introspect(token)`: `{"token"}` and no `app`.
     ///
-    /// Used only by the non-binding (builtin) path, which then requires the care-bus
-    /// application key. The default fails closed, so a test double that has not opted in can
+    /// Used only by the non-binding (builtin) path, which then requires the care-bus or
+    /// agent application key. The default fails closed, so a test double that has not opted in can
     /// never accidentally authenticate a builtin caller.
     fn introspect_any<'a>(
         &'a self,

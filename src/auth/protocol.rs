@@ -10,9 +10,10 @@
 //!   tenant must be in the operator allow-list and the key must equal a mounted key file.
 //! * **binding** — `X-Tenant-Id: Bearer <tenant-level licence>` (or `Authorization: Bearer` as
 //!   the documented off-cluster fallback) plus `X-MCP-Binding`.
-//! * **builtin** — `X-Tenant-Id: Bearer <care-bus licence>` and NO `X-MCP-Binding`: the
-//!   first-party tool surface, valid on `/mcp` alone ([`builtin_authority`]). A member's
-//!   per-login licence authenticates too and gets an empty scope.
+//! * **builtin** — `X-Tenant-Id: Bearer <care-bus or agent licence>` and NO `X-MCP-Binding`:
+//!   the first-party tool surface, valid on `/mcp` alone ([`builtin_authority`]). A member's
+//!   per-login licence authenticates too and gets an empty scope; an `agent` licence is
+//!   limited to the website action tools.
 //!
 //! Deliberately not ported (their observable failure is preserved as 401): Keycloak JWT callers
 //! and the tool-builder, which is disabled in this deployment. The trusted-header extractor in
@@ -33,7 +34,7 @@ use regex::Regex;
 use super::Auth;
 use super::error::AuthError;
 use super::principal::Principal;
-use crate::builtin::scope::CAREBUS_LICENCE_APP;
+use crate::builtin::scope::{AGENT_LICENCE_APP, CAREBUS_LICENCE_APP};
 
 /// The request carries a resolved principal. Handlers take this extractor; the middleware
 /// inserts the value before the inner service runs.
@@ -187,7 +188,7 @@ async fn authorize(auth: &Auth, headers: &HeaderMap, path: &str) -> Result<Princ
 /// (`protocol.py:93-140`), fail closed.
 ///
 /// `X-Tenant-Id: Bearer <licence>` — `Authorization` is never a licence candidate here — and
-/// only a `care-bus` licence authenticates this way. The credential is valid on the protocol
+/// only a `care-bus` or `agent` licence authenticates this way. The credential is valid on the protocol
 /// endpoint alone: every other path is 403, not "unknown route". An `mcp` licence with no
 /// binding is 401 "binding required", which is also the reference's answer while the tool
 /// builder is disabled.
@@ -208,7 +209,8 @@ async fn builtin_authority(
         .filter(|token| !token.is_empty())
         .ok_or(AuthError::Unauthorized)?;
     let licence = auth.licences.introspect_any(token).await?;
-    if licence.app != CAREBUS_LICENCE_APP {
+    let builtin_app = licence.app == CAREBUS_LICENCE_APP || licence.app == AGENT_LICENCE_APP;
+    if !builtin_app {
         // The tool builder (`auth/protocol.py:113-125,163-181`): the tenant's OWN tenant-level
         // `mcp` licence with no binding, scoped to the builder_* toolkit only, and only while
         // the builder is enabled. With the flag off this licence is the reference's 401

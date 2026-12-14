@@ -107,11 +107,10 @@ impl BuiltinProvider {
 
     /// The caller's tools, in one page sorted by wire name — the reference's `sorted(...)`.
     pub fn list(&self, caller: &BuiltinCaller) -> Vec<Tool> {
-        let namespaces = scope::namespaces(&caller.scope);
         let mut tools: Vec<&BuiltinTool> = self
             .tools
             .iter()
-            .filter(|tool| namespaces.contains(&tool.scope.as_str()))
+            .filter(|tool| scope::allows(&caller.scope, &tool.scope, &tool.name))
             .collect();
         tools.sort_by_key(|tool| tool.name.as_str());
         tools
@@ -138,11 +137,10 @@ impl BuiltinProvider {
         arguments: Map<String, Value>,
     ) -> CallToolResult {
         let started = Instant::now();
-        let namespaces = scope::namespaces(&caller.scope);
         let granted = self
             .tools
             .iter()
-            .any(|tool| tool.name == name && namespaces.contains(&tool.scope.as_str()));
+            .any(|tool| tool.name == name && scope::allows(&caller.scope, &tool.scope, &tool.name));
         if !granted {
             audit::record(
                 self.sink.clone(),
