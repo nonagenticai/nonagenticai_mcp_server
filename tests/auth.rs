@@ -907,10 +907,11 @@ async fn a_tenant_author_may_only_call_the_protocol_path() {
 #[tokio::test]
 async fn the_agent_tenant_holder_gets_the_tenant_level_agent_scope() {
     // The agent platform's own tenant-level holder is `agent-tenant:<tenant>:a` in realm `agent`;
-    // the authority reports it as `member`, but for app `agent` it is the tenant's licence.
+    // the authority reports it as `member` and omits the non-UUID subject from
+    // `subject_keycloak_sub`, but for app `agent` it is the tenant's licence.
     let mut licence = active_licence("agent", TENANT, "member");
-    licence["subject_id"] = json!(format!("agent-tenant:{TENANT}:a"));
-    licence["subject_keycloak_sub"] = json!(format!("agent-tenant:{TENANT}:a"));
+    licence["subject_id"] = json!("768711b4-738c-4397-bfaa-ca7a6a0a1b31");
+    licence["subject_keycloak_sub"] = Value::Null;
     let authority = authority(licence).await;
     let app = probe(auth(&config(Some(&authority.url), None, None)));
     let (status, _, body) = call(
