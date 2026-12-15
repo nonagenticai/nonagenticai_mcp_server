@@ -905,6 +905,28 @@ async fn a_tenant_author_may_only_call_the_protocol_path() {
 }
 
 #[tokio::test]
+async fn the_agent_tenant_holder_gets_the_tenant_level_agent_scope() {
+    // The agent platform's own tenant-level holder is `agent-tenant:<tenant>:a` in realm `agent`;
+    // the authority reports it as `member`, but for app `agent` it is the tenant's licence.
+    let mut licence = active_licence("agent", TENANT, "member");
+    licence["subject_id"] = json!(format!("agent-tenant:{TENANT}:a"));
+    licence["subject_keycloak_sub"] = json!(format!("agent-tenant:{TENANT}:a"));
+    let authority = authority(licence).await;
+    let app = probe(auth(&config(Some(&authority.url), None, None)));
+    let (status, _, body) = call(
+        app,
+        Request::post("/mcp")
+            .header("x-tenant-id", format!("Bearer {LICENCE_TOKEN}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["licence"]["app"], json!("agent"));
+    assert_eq!(body["licence"]["subject_kind"], json!("tenant"));
+}
+
+#[tokio::test]
 async fn a_builtin_caller_needs_x_tenant_id_not_authorization() {
     // `Authorization` is never a licence candidate for a non-binding caller: only
     // `X-Tenant-Id: Bearer` is (`protocol.py:104-106`).

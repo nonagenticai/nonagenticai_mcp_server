@@ -185,6 +185,19 @@ impl HttpLicenceAuthority {
             Some(Value::String(kind)) if kind == "member" => Some(SubjectKind::Member),
             Some(_) => return Err(AuthError::Unauthorized),
         };
+        // The agent platform's own tenant-level holder is `agent-tenant:<tenant>:a` (realm `agent`),
+        // which the licences authority classifies as `member` because its realm is not `service`.
+        // An `agent` licence held by that subject is still the tenant's own licence, so it gets
+        // the agent scope (the exact two website-action tools); a member's per-login licence does not.
+        let subject_keycloak_sub = info.get("subject_keycloak_sub").and_then(Value::as_str);
+        let subject_kind = if app_key == "agent"
+            && subject_kind == Some(SubjectKind::Member)
+            && subject_keycloak_sub.is_some_and(|sub| sub.starts_with("agent-tenant:"))
+        {
+            Some(SubjectKind::Tenant)
+        } else {
+            subject_kind
+        };
         Ok(LicenceApp {
             app: app_key.to_owned(),
             identity: LicenseIdentity {
