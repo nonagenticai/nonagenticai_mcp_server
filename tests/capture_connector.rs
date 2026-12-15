@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use serde_json::{Value, json};
 
-use mcp_server_rs::builtin::carebus::capture::{self, BoardConfig, Capture};
+use mcp_server_rs::builtin::carebus::capture::{self, BoardConfig, Capture, CaptureRoutes};
 use mcp_server_rs::builtin::carebus::{client, helpdesk};
 
 // ── a loopback upstream that records every request ────────────────────────────────────────
@@ -500,4 +500,183 @@ fn a_missing_helpdesk_half_is_named() {
     .expect_err("a missing key is refused");
     assert!(error.contains("HELPDESK_API_KEY"), "{error}");
     assert!(error.starts_with("[permanent]"), "{error}");
+}
+
+// ── per-caller capture routes ───────────────────────────────────────────────────────────
+
+const ROUTED_TENANT: &str = "11111111-1111-7111-8111-111111111111";
+const OTHER_TENANT: &str = "22222222-2222-7222-8222-222222222222";
+
+/// The deployment's lookup for a routed tenant: global variables plus one tenant route.
+fn routed_env(base: &str, with_tenant_token: bool) -> impl Fn(&str) -> Option<String> + '_ {
+    let base = base.to_owned();
+    move |key: &str| match key {
+        "CONVEYOR_URL" => Some(base.clone()),
+        "CONVEYOR_TOKEN" => Some("global-token".to_owned()),
+        "CONVEYOR_CRM_TENANTS" => Some(
+            json!({
+                ROUTED_TENANT: {
+                    "board_id": "tenant-board",
+                    "list_id": "tenant-intake",
+                    "source_field": "tenant-source",
+                    "email_field": "tenant-email",
+                    "company_field": "tenant-company",
+                    "token_env": "TENANT_CAPTURE_TOKEN",
+                }
+            })
+            .to_string(),
+        ),
+        "TENANT_CAPTURE_TOKEN" if with_tenant_token => Some("tenant-token".to_owned()),
+        "CONVEYOR_CRM_BOARD_ID" => Some("global-board".to_owned()),
+        "CONVEYOR_CRM_LIST_ID" => Some("global-intake".to_owned()),
+        "CONVEYOR_CRM_FIELD_SOURCE" => Some("global-source".to_owned()),
+        "CONVEYOR_CRM_FIELD_EMAIL" => Some("global-email".to_owned()),
+        "CONVEYOR_CRM_FIELD_COMPANY" => Some("global-company".to_owned()),
+        _ => None,
+    }
+}
+
+fn a_capture() -> Capture {
+    Capture {
+        name: "Ada at Analytical Engines".to_owned(),
+        source: "website-contact-form".to_owned(),
+        email: "ada@analytical.example".to_owned(),
+        company_name: "Analytical Engines".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_mapped_tenant_writes_through_its_own_board_and_bearer() {
+    let (base, stub) = local_server().await;
+    for id in ["card-1", "value-1", "value-2", "value-3"] {
+        stub.reply(StatusCode::CREATED, json!({ "output": { "id": id } }));
+    }
+    let get = routed_env(&base, true);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let target = routes
+        .resolve(Some(ROUTED_TENANT), &get)
+        .expect("the mapped route");
+
+    assert_eq!(target.board.board_id, "tenant-board");
+    assert_eq!(target.board.list_id, "tenant-intake");
+    capture::capture_lead(&target.service, &target.board, &a_capture(), "conv-r1")
+        .await
+        .expect("the capture");
+
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 4, "create plus three field values");
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer tenant-token"),
+        "the tenant's own bearer, never the global token"
+    );
+    assert_eq!(
+        body_json(&requests[0])["input"]["board_id"],
+        json!("tenant-board")
+    );
+    assert_eq!(
+        body_json(&requests[0])["input"]["list_id"],
+        json!("tenant-intake")
+    );
+    let mut field_ids: Vec<String> = requests[1..]
+        .iter()
+        .map(|request| body_json(request)["input"]["custom_field_id"].to_string())
+        .collect();
+    field_ids.sort();
+    assert_eq!(
+        field_ids,
+        vec![
+            json!("tenant-company").to_string(),
+            json!("tenant-email").to_string(),
+            json!("tenant-source").to_string(),
+        ]
+    );
+    for request in &requests {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains("global-board"), "{body}");
+        assert!(!body.contains("global-source"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn an_unmapped_tenant_keeps_the_global_route() {
+    let (base, stub) = local_server().await;
+    for id in ["card-1", "value-1", "value-2", "value-3"] {
+        stub.reply(StatusCode::CREATED, json!({ "output": { "id": id } }));
+    }
+    let get = routed_env(&base, true);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let target = routes
+        .resolve(Some(OTHER_TENANT), &get)
+        .expect("the global route");
+
+    assert_eq!(target.board.board_id, "global-board");
+    capture::capture_lead(&target.service, &target.board, &a_capture(), "conv-r2")
+        .await
+        .expect("the capture");
+    let requests = stub.requests();
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer global-token")
+    );
+    assert_eq!(
+        body_json(&requests[0])["input"]["board_id"],
+        json!("global-board")
+    );
+}
+
+#[tokio::test]
+async fn a_mapped_tenant_without_its_token_refuses_and_writes_nothing() {
+    let (base, stub) = local_server().await;
+    let get = routed_env(&base, false);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let error = routes
+        .resolve(Some(ROUTED_TENANT), &get)
+        .err()
+        .expect("no bearer, no capture");
+    assert!(error.starts_with("[permanent]"), "{error}");
+    assert!(error.contains("TENANT_CAPTURE_TOKEN"), "{error}");
+    assert!(
+        stub.requests().is_empty(),
+        "no fallback write with the global token"
+    );
+}
+
+#[test]
+fn invalid_or_blank_route_configuration_is_refused() {
+    let malformed = client_lookup("not json");
+    let error = CaptureRoutes::from_lookup(&malformed)
+        .err()
+        .expect("malformed JSON is refused");
+    assert!(error.starts_with("[permanent]"), "{error}");
+
+    let blank_token = client_lookup(
+        &json!({
+            ROUTED_TENANT: {
+                "board_id": "b", "list_id": "l",
+                "source_field": "s", "email_field": "e", "company_field": "c",
+                "token_env": " ",
+            }
+        })
+        .to_string(),
+    );
+    let error = CaptureRoutes::from_lookup(&blank_token)
+        .err()
+        .expect("a blank token variable is refused");
+    assert!(error.contains("token_env"), "{error}");
+
+    // A router built from a failed configuration refuses every caller, mapped or not.
+    let refusing = CaptureRoutes::refusing(error);
+    let error = refusing
+        .resolve(Some(OTHER_TENANT), &malformed)
+        .err()
+        .expect("a refusing router writes nothing");
+    assert!(error.starts_with("[permanent]"), "{error}");
+}
+
+fn client_lookup(routes: &str) -> impl Fn(&str) -> Option<String> + '_ {
+    move |key: &str| match key {
+        "CONVEYOR_CRM_TENANTS" => Some(routes.to_owned()),
+        _ => None,
+    }
 }

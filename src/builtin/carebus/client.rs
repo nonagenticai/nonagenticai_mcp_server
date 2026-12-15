@@ -463,6 +463,38 @@ pub fn conveyor() -> Result<ServiceClient, String> {
     from_env(Service::Conveyor)
 }
 
+/// [`conveyor`] over a lookup (a map in tests): the deployment's base and timeout under the
+/// global `CONVEYOR_TOKEN`.
+pub fn conveyor_from_lookup(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<ServiceClient, String> {
+    from_lookup(Service::Conveyor, get)
+}
+
+/// conveyor's action API under a tenant route's own bearer, named by `token_env`.
+///
+/// The base and timeout are the deployment's (`CONVEYOR_URL`, `CONVEYOR_TIMEOUT_S`); the
+/// token comes from its own variable so a mapped tenant never falls back to the global
+/// `CONVEYOR_TOKEN`. A missing base or token is the same `[permanent]` refusal.
+pub fn conveyor_with_token_from_lookup(
+    token_env: &str,
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<ServiceClient, String> {
+    let (url_var, _) = Service::Conveyor.env_names();
+    let base = get(url_var)
+        .filter(|base| !base.is_empty())
+        .ok_or_else(|| format!("[permanent] {url_var} is not set on the MCP server"))?;
+    let token = get(token_env)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| format!("[permanent] {token_env} is not set on the MCP server"))?;
+    let timeout = service_timeout(Service::Conveyor, get)?;
+    Ok(ServiceClient::new(
+        base,
+        Some(token),
+        Duration::from_secs_f64(timeout),
+    ))
+}
+
 /// Frappe Helpdesk (the ticket resource).
 pub fn helpdesk() -> Result<ServiceClient, String> {
     from_env(Service::Helpdesk)
