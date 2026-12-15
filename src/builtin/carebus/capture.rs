@@ -135,23 +135,44 @@ pub async fn capture_lead(
     .await?;
     let id = card_id(&created)?;
 
-    for (field, value, suffix) in [
-        (&board.source_field, &capture.source, "source"),
-        (&board.email_field, &capture.email, "email"),
-        (&board.company_field, &capture.company_name, "company_name"),
-    ] {
-        invoke(
-            service,
-            "custom_fields.set_value",
-            json!({
-                "card_id": id,
-                "custom_field_id": field,
-                "content": value,
-            }),
-            &format!("{key}:{suffix}"),
-        )
-        .await
-        .map_err(|error| {
+    // The three field writes are independent; run them concurrently so the whole capture
+    // finishes within the agent's 10 s connector timeout (create ~2 s + fields ~2 s in parallel).
+    let source_key = format!("{key}:source");
+    let email_key = format!("{key}:email");
+    let company_key = format!("{key}:company_name");
+    let source = invoke(
+        service,
+        "custom_fields.set_value",
+        json!({
+            "card_id": id,
+            "custom_field_id": board.source_field,
+            "content": capture.source,
+        }),
+        &source_key,
+    );
+    let email = invoke(
+        service,
+        "custom_fields.set_value",
+        json!({
+            "card_id": id,
+            "custom_field_id": board.email_field,
+            "content": capture.email,
+        }),
+        &email_key,
+    );
+    let company = invoke(
+        service,
+        "custom_fields.set_value",
+        json!({
+            "card_id": id,
+            "custom_field_id": board.company_field,
+            "content": capture.company_name,
+        }),
+        &company_key,
+    );
+    let (source, email, company) = tokio::join!(source, email, company);
+    for result in [source, email, company] {
+        result.map_err(|error| {
             format!(
                 "{error} (card {id} exists; retry the same conversation id to finish the fields)"
             )

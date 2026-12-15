@@ -192,40 +192,44 @@ async fn a_captured_lead_creates_the_card_and_sets_three_fields() {
         Some("Bearer licence-token")
     );
 
-    let fields: Vec<(String, String, String)> = requests[1..]
+    // The three writes run concurrently, so their arrival order is not fixed; compare by key.
+    let fields: HashMap<String, (String, String)> = requests[1..]
         .iter()
         .map(|request| {
             let body = body_json(request);
             let input = &body["input"];
             (
-                input["custom_field_id"]
-                    .as_str()
-                    .expect("a field id")
-                    .to_owned(),
-                input["content"].as_str().expect("a value").to_owned(),
                 key(request),
+                (
+                    input["custom_field_id"]
+                        .as_str()
+                        .expect("a field id")
+                        .to_owned(),
+                    input["content"].as_str().expect("a value").to_owned(),
+                ),
             )
         })
         .collect();
+    assert_eq!(fields.len(), 3, "each field write has a distinct key");
     assert_eq!(
         fields,
-        vec![
+        HashMap::from([
             (
-                "field-source".to_owned(),
-                "website-contact-form".to_owned(),
-                "carebus:conv-1:source".to_owned()
+                "carebus:conv-1:source".to_owned(),
+                ("field-source".to_owned(), "website-contact-form".to_owned())
             ),
             (
-                "field-email".to_owned(),
-                "ada@analytical.example".to_owned(),
-                "carebus:conv-1:email".to_owned()
+                "carebus:conv-1:email".to_owned(),
+                (
+                    "field-email".to_owned(),
+                    "ada@analytical.example".to_owned()
+                )
             ),
             (
-                "field-company".to_owned(),
-                "Analytical Engines".to_owned(),
-                "carebus:conv-1:company_name".to_owned()
+                "carebus:conv-1:company_name".to_owned(),
+                ("field-company".to_owned(), "Analytical Engines".to_owned())
             ),
-        ],
+        ]),
         "each field value carries its own key"
     );
     for request in &requests[1..] {
