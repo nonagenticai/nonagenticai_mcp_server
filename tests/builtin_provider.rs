@@ -362,10 +362,6 @@ async fn a_call_outside_the_scope_is_denied() {
         Some(one_crm_tool()),
     );
 
-    let (_, _, reply) = mcp_post(&app, None, tools_call("helpdesk_create_ticket", json!({}))).await;
-    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
-    assert_eq!(reply["result"]["content"][0]["text"], json!("ticketed"));
-
     let (_, _, reply) = mcp_post(&app, None, tools_call("crm_demo", json!({}))).await;
     assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
     assert_eq!(
@@ -659,6 +655,10 @@ async fn an_agent_licence_lists_and_calls_only_the_website_tools() {
     .await;
     assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
     assert_eq!(reply["result"]["content"][0]["text"], json!("linked"));
+
+    let (_, _, reply) = mcp_post(&app, None, tools_call("helpdesk_create_ticket", json!({}))).await;
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    assert_eq!(reply["result"]["content"][0]["text"], json!("ticketed"));
 
     let (_, _, reply) = mcp_post(&app, None, tools_call("crm_demo", json!({}))).await;
     assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
