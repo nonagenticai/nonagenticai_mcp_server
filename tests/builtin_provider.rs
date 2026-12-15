@@ -573,6 +573,20 @@ fn website_tools() -> BuiltinProvider {
     ));
     provider.register(BuiltinTool::new(
         "crm",
+        "add_note",
+        "Synthetic website lead note",
+        empty_schema(),
+        text_handler("noted"),
+    ));
+    provider.register(BuiltinTool::new(
+        "crm",
+        "link_contact_company",
+        "Synthetic website lead link",
+        empty_schema(),
+        text_handler("linked"),
+    ));
+    provider.register(BuiltinTool::new(
+        "crm",
         "demo",
         "Synthetic non-website crm tool",
         empty_schema(),
@@ -608,13 +622,31 @@ async fn an_agent_licence_lists_and_calls_only_the_website_tools() {
         .collect();
     assert_eq!(
         names,
-        vec!["crm_capture_lead", "ebook_request"],
+        vec![
+            "crm_add_note",
+            "crm_capture_lead",
+            "crm_link_contact_company",
+            "ebook_request"
+        ],
         "{listing}"
     );
 
     let (_, _, reply) = mcp_post(&app, None, tools_call("crm_capture_lead", json!({}))).await;
     assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
     assert_eq!(reply["result"]["content"][0]["text"], json!("captured"));
+
+    let (_, _, reply) = mcp_post(&app, None, tools_call("crm_add_note", json!({}))).await;
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    assert_eq!(reply["result"]["content"][0]["text"], json!("noted"));
+
+    let (_, _, reply) = mcp_post(
+        &app,
+        None,
+        tools_call("crm_link_contact_company", json!({})),
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    assert_eq!(reply["result"]["content"][0]["text"], json!("linked"));
 
     let (_, _, reply) = mcp_post(&app, None, tools_call("crm_demo", json!({}))).await;
     assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
@@ -639,7 +671,13 @@ async fn the_care_bus_licence_still_sees_the_whole_crm_namespace() {
         .collect();
     assert_eq!(
         names,
-        vec!["crm_capture_lead", "crm_demo", "ebook_request"],
+        vec![
+            "crm_add_note",
+            "crm_capture_lead",
+            "crm_demo",
+            "crm_link_contact_company",
+            "ebook_request"
+        ],
         "{listing}"
     );
     fixture.finish().await;

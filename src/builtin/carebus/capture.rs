@@ -34,6 +34,10 @@ use super::{schema, success};
 pub const ROUTES_ENV: &str = "CONVEYOR_CRM_TENANTS";
 
 /// The live tenant's CRM board, its intake lane and the three capture fields.
+///
+/// A mapped route may also name the custom field that carries the conversation id (the join to
+/// the exported transcript) and the card types of the linked contact and company cards a lead
+/// carries (D5). Absent means off: the global route keeps the original lead-only behaviour.
 #[derive(Clone, Debug)]
 pub struct BoardConfig {
     /// The board `projects.create {project_type_code: "crm"}` materialised.
@@ -44,6 +48,12 @@ pub struct BoardConfig {
     pub source_field: String,
     pub email_field: String,
     pub company_field: String,
+    /// The custom field that carries the agent conversation id, when the route configures one.
+    pub conversation_field: Option<String>,
+    /// The card type of the contact card created and linked for the lead, when configured.
+    pub contact_card_type: Option<String>,
+    /// The card type of the company card created and linked for the lead, when configured.
+    pub company_card_type: Option<String>,
 }
 
 /// One caller tenant's capture route: its board and the variable holding its own conveyor
@@ -73,6 +83,12 @@ struct TenantRouteConfig {
     email_field: String,
     company_field: String,
     token_env: String,
+    #[serde(default)]
+    conversation_field: Option<String>,
+    #[serde(default)]
+    contact_card_type: Option<String>,
+    #[serde(default)]
+    company_card_type: Option<String>,
 }
 
 /// A caller's resolved write target: the board to write and the client carrying its bearer.
@@ -97,6 +113,17 @@ fn non_empty(tenant: &str, field: &str, value: String) -> Result<String, String>
         ))
     } else {
         Ok(value)
+    }
+}
+
+fn optional_non_empty(
+    tenant: &str,
+    field: &str,
+    value: Option<String>,
+) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(value) => non_empty(tenant, field, value).map(Some),
     }
 }
 
@@ -134,6 +161,21 @@ impl CaptureRoutes {
                         source_field: non_empty(&tenant, "source_field", route.source_field)?,
                         email_field: non_empty(&tenant, "email_field", route.email_field)?,
                         company_field: non_empty(&tenant, "company_field", route.company_field)?,
+                        conversation_field: optional_non_empty(
+                            &tenant,
+                            "conversation_field",
+                            route.conversation_field,
+                        )?,
+                        contact_card_type: optional_non_empty(
+                            &tenant,
+                            "contact_card_type",
+                            route.contact_card_type,
+                        )?,
+                        company_card_type: optional_non_empty(
+                            &tenant,
+                            "company_card_type",
+                            route.company_card_type,
+                        )?,
                     },
                     token_env,
                 },
@@ -219,6 +261,9 @@ pub fn board_config_from_lookup(
         source_field: required("CONVEYOR_CRM_FIELD_SOURCE")?,
         email_field: required("CONVEYOR_CRM_FIELD_EMAIL")?,
         company_field: required("CONVEYOR_CRM_FIELD_COMPANY")?,
+        conversation_field: None,
+        contact_card_type: None,
+        company_card_type: None,
     })
 }
 
@@ -282,11 +327,63 @@ pub struct Capture {
     pub company_name: String,
 }
 
+/// Create a linked `crm_contact` or `crm_company` card on the same board and lane.
+async fn create_linked_card(
+    service: &ServiceClient,
+    board: &BoardConfig,
+    name: &str,
+    card_type_code: &str,
+    key: &str,
+) -> Result<String, String> {
+    let created = invoke(
+        service,
+        "cards.create",
+        json!({
+            "board_id": board.board_id,
+            "list_id": board.list_id,
+            "name": name,
+            "card_type_code": card_type_code,
+        }),
+        key,
+    )
+    .await?;
+    card_id(&created)
+}
+
+/// Link the lead to one target card with a `traces` edge.
+async fn link_card(
+    service: &ServiceClient,
+    lead_id: &str,
+    to_id: &str,
+    key: &str,
+) -> Result<Value, String> {
+    let created = invoke(
+        service,
+        "trace_links.create",
+        json!({
+            "from_type": "card",
+            "from_id": lead_id,
+            "to_type": "card",
+            "to_id": to_id,
+            "kind": "traces",
+        }),
+        key,
+    )
+    .await?;
+    Ok(created.get("id").cloned().unwrap_or(Value::Null))
+}
+
 /// Create a `crm_lead` card and set its three field values.
 ///
-/// A create that succeeded followed by a field that failed returns the error with the card id:
-/// a retry under the same conversation key replays the create (one card) and upserts the
-/// field, finishing the capture rather than making a second lead.
+/// When the route names a `conversation_field` the card also carries the raw conversation id
+/// (the join to the exported transcript); when it names `contact_card_type` / `company_card_type`
+/// the capture also creates the linked contact and company cards and traces the lead to them
+/// (D5). Those extra writes are idempotent under their own keys, so a retry with the same
+/// conversation id finishes a partial capture without duplicating anything.
+///
+/// A create that succeeded followed by a failed write returns the error with the card id:
+/// a retry under the same conversation key replays the create (one card) and completes the
+/// remaining writes, finishing the capture rather than making a second lead.
 pub async fn capture_lead(
     service: &ServiceClient,
     board: &BoardConfig,
@@ -308,8 +405,9 @@ pub async fn capture_lead(
     .await?;
     let id = card_id(&created)?;
 
-    // The three field writes are independent; run them concurrently so the whole capture
-    // finishes within the agent's 10 s connector timeout (create ~2 s + fields ~2 s in parallel).
+    // The independent writes run concurrently so the whole capture finishes within the agent's
+    // 10 s connector timeout: the three fields, the conversation field (when configured), and the
+    // linked contact and company cards (when configured).
     let source_key = format!("{key}:source");
     let email_key = format!("{key}:email");
     let company_key = format!("{key}:company_name");
@@ -343,17 +441,136 @@ pub async fn capture_lead(
         }),
         &company_key,
     );
-    let (source, email, company) = tokio::join!(source, email, company);
-    for result in [source, email, company] {
-        result.map_err(|error| {
-            format!(
-                "{error} (card {id} exists; retry the same conversation id to finish the fields)"
-            )
-        })?;
+    let conversation = async {
+        match board.conversation_field.as_deref() {
+            None => None,
+            Some(field) => Some(
+                invoke(
+                    service,
+                    "custom_fields.set_value",
+                    json!({
+                        "card_id": id,
+                        "custom_field_id": field,
+                        "content": conversation_id,
+                    }),
+                    &format!("{key}:conversation"),
+                )
+                .await,
+            ),
+        }
+    };
+    let contact = async {
+        match board.contact_card_type.as_deref() {
+            None => None,
+            Some(card_type) => Some(
+                create_linked_card(
+                    service,
+                    board,
+                    &capture.name,
+                    card_type,
+                    &format!("{key}:contact_card"),
+                )
+                .await,
+            ),
+        }
+    };
+    let company_card = async {
+        match board.company_card_type.as_deref() {
+            None => None,
+            Some(card_type) => Some(
+                create_linked_card(
+                    service,
+                    board,
+                    &capture.company_name,
+                    card_type,
+                    &format!("{key}:company_card"),
+                )
+                .await,
+            ),
+        }
+    };
+    let (source, email, company, conversation, contact, company_card) =
+        tokio::join!(source, email, company, conversation, contact, company_card);
+
+    let mut failure: Option<String> = None;
+    for result in [
+        source.map(|_| ()),
+        email.map(|_| ()),
+        company.map(|_| ()),
+        conversation
+            .map(|result| result.map(|_| ()))
+            .unwrap_or(Ok(())),
+    ] {
+        if let Err(error) = result {
+            failure.get_or_insert(error);
+        }
+    }
+    let contact_id = match contact {
+        None => None,
+        Some(Ok(id)) => Some(id),
+        Some(Err(error)) => {
+            failure.get_or_insert(error);
+            None
+        }
+    };
+    let company_id = match company_card {
+        None => None,
+        Some(Ok(id)) => Some(id),
+        Some(Err(error)) => {
+            failure.get_or_insert(error);
+            None
+        }
+    };
+    if let Some(error) = failure {
+        return Err(format!(
+            "{error} (card {id} exists; retry the same conversation id to finish the capture)"
+        ));
+    }
+
+    // Link the lead to the cards the route asked for (both links are independent).
+    let contact_link = async {
+        match contact_id.as_deref() {
+            None => None,
+            Some(target) => {
+                Some(link_card(service, &id, target, &format!("{key}:contact_link")).await)
+            }
+        }
+    };
+    let company_link = async {
+        match company_id.as_deref() {
+            None => None,
+            Some(target) => {
+                Some(link_card(service, &id, target, &format!("{key}:company_link")).await)
+            }
+        }
+    };
+    let (contact_link, company_link) = tokio::join!(contact_link, company_link);
+    let mut contact_link_id = Value::Null;
+    let mut company_link_id = Value::Null;
+    for (slot, result) in [
+        (&mut contact_link_id, contact_link),
+        (&mut company_link_id, company_link),
+    ] {
+        if let Some(result) = result {
+            match result {
+                Ok(value) => *slot = value,
+                Err(error) => {
+                    return Err(format!(
+                        "{error} (card {id} exists; retry the same conversation id to finish \
+                         the links)"
+                    ));
+                }
+            }
+        }
     }
 
     Ok(json!({
         "card_id": id,
+        "contact_id": contact_id.map(Value::from).unwrap_or(Value::Null),
+        "company_id": company_id.map(Value::from).unwrap_or(Value::Null),
+        "contact_link_id": contact_link_id,
+        "company_link_id": company_link_id,
+        "conversation_id": conversation_id,
         "board_id": board.board_id,
         "idempotency_key": key,
     }))
