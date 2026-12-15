@@ -131,6 +131,9 @@ fn board() -> BoardConfig {
         source_field: "field-source".to_owned(),
         email_field: "field-email".to_owned(),
         company_field: "field-company".to_owned(),
+        conversation_field: None,
+        contact_card_type: None,
+        company_card_type: None,
     }
 }
 
@@ -152,6 +155,13 @@ fn action(request: &Recorded) -> String {
         .trim_start_matches("/api/actions/")
         .trim_end_matches("/invocations")
         .to_owned()
+}
+
+fn by_key<'a>(requests: &'a [Recorded], wanted: &str) -> &'a Recorded {
+    requests
+        .iter()
+        .find(|request| key(request) == wanted)
+        .unwrap_or_else(|| panic!("no request with key {wanted}"))
 }
 
 // ── CRMCAP.1 ────────────────────────────────────────────────────────────────────────────
@@ -673,4 +683,422 @@ fn client_lookup(routes: &str) -> impl Fn(&str) -> Option<String> + '_ {
         "CONVEYOR_CRM_TENANTS" => Some(routes.to_owned()),
         _ => None,
     }
+}
+
+// ── the full lead record (D5) on a mapped route ─────────────────────────────────────────
+
+/// A loopback upstream that answers by action, so the concurrent writes can arrive in any
+/// order: `cards.create` returns a per-card-type id, `trace_links.create` an id derived from
+/// the target. One contact-card create fails once when `fail_contact_once` is set.
+#[derive(Clone, Default)]
+struct Scripted {
+    requests: Arc<Mutex<Vec<Recorded>>>,
+    fail_contact_once: Arc<Mutex<bool>>,
+}
+
+async fn scripted_server(fail_contact_once: bool) -> (String, Scripted) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the scripted stub");
+    let address = listener.local_addr().expect("a loopback address");
+    let state = Scripted {
+        requests: Arc::default(),
+        fail_contact_once: Arc::new(Mutex::new(fail_contact_once)),
+    };
+    let app = Router::new()
+        .fallback(any(scripted_handle))
+        .with_state(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{address}"), state)
+}
+
+async fn scripted_handle(State(state): State<Scripted>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = to_bytes(body, 1024 * 1024)
+        .await
+        .expect("the body")
+        .to_vec();
+    let headers = parts
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        })
+        .collect();
+    state
+        .requests
+        .lock()
+        .expect("an unpoisoned stub")
+        .push(Recorded {
+            method: parts.method.as_str().to_owned(),
+            path: parts.uri.path().to_owned(),
+            query: parts.uri.query().map(str::to_owned),
+            headers,
+            body: body.clone(),
+        });
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let input = &parsed["input"];
+    let action = parts
+        .uri
+        .path()
+        .trim_start_matches("/api/actions/")
+        .trim_end_matches("/invocations");
+    let reply = match action {
+        "cards.create" => {
+            let card_type = input["card_type_code"].as_str().unwrap_or_default();
+            if card_type == "crm_contact" {
+                let mut fail = state.fail_contact_once.lock().expect("an unpoisoned flag");
+                if *fail {
+                    *fail = false;
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
+                }
+            }
+            let id = match card_type {
+                "crm_lead" => "lead-1",
+                "crm_contact" => "contact-1",
+                "crm_company" => "company-1",
+                _ => "card-x",
+            };
+            json!({ "output": { "id": id } })
+        }
+        "trace_links.create" => {
+            let target = input["to_id"].as_str().unwrap_or_default();
+            json!({ "output": { "id": format!("link-{target}") } })
+        }
+        _ => json!({ "output": {} }),
+    };
+    (StatusCode::CREATED, axum::Json(reply)).into_response()
+}
+
+/// The deployment lookup with a full tenant route: conversation field and linked card types.
+fn full_route_env(base: &str, with_tenant_token: bool) -> impl Fn(&str) -> Option<String> + '_ {
+    let base = base.to_owned();
+    move |key: &str| match key {
+        "CONVEYOR_URL" => Some(base.clone()),
+        "CONVEYOR_TOKEN" => Some("global-token".to_owned()),
+        "CONVEYOR_CRM_TENANTS" => Some(
+            json!({
+                ROUTED_TENANT: {
+                    "board_id": "tenant-board",
+                    "list_id": "tenant-intake",
+                    "source_field": "tenant-source",
+                    "email_field": "tenant-email",
+                    "company_field": "tenant-company",
+                    "conversation_field": "tenant-conversation",
+                    "contact_card_type": "crm_contact",
+                    "company_card_type": "crm_company",
+                    "token_env": "TENANT_CAPTURE_TOKEN",
+                }
+            })
+            .to_string(),
+        ),
+        "TENANT_CAPTURE_TOKEN" if with_tenant_token => Some("tenant-token".to_owned()),
+        "CONVEYOR_CRM_BOARD_ID" => Some("global-board".to_owned()),
+        "CONVEYOR_CRM_LIST_ID" => Some("global-intake".to_owned()),
+        "CONVEYOR_CRM_FIELD_SOURCE" => Some("global-source".to_owned()),
+        "CONVEYOR_CRM_FIELD_EMAIL" => Some("global-email".to_owned()),
+        "CONVEYOR_CRM_FIELD_COMPANY" => Some("global-company".to_owned()),
+        _ => None,
+    }
+}
+
+/// @verify=CAPTURE-COMPLETE.1
+#[tokio::test]
+async fn mapped_route_captures_lead_contact_and_company() {
+    let (base, server) = scripted_server(false).await;
+    let get = full_route_env(&base, true);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let target = routes
+        .resolve(Some(ROUTED_TENANT), &get)
+        .expect("the mapped route");
+
+    let answer = capture::capture_lead(&target.service, &target.board, &a_capture(), "conv-f1")
+        .await
+        .expect("the capture");
+
+    assert_eq!(answer["card_id"], json!("lead-1"));
+    assert_eq!(answer["contact_id"], json!("contact-1"));
+    assert_eq!(answer["company_id"], json!("company-1"));
+    assert_eq!(answer["contact_link_id"], json!("link-contact-1"));
+    assert_eq!(answer["company_link_id"], json!("link-company-1"));
+    assert_eq!(answer["conversation_id"], json!("conv-f1"));
+    assert_eq!(answer["board_id"], json!("tenant-board"));
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(
+        requests.len(),
+        9,
+        "lead create, three fields, conversation field, two linked cards, two links"
+    );
+    for request in &requests {
+        assert_eq!(
+            request.headers.get("authorization").map(String::as_str),
+            Some("Bearer tenant-token"),
+            "the tenant's bearer"
+        );
+        let body = String::from_utf8_lossy(&request.body);
+        for forbidden in ["global-board", "global-source", "global-token"] {
+            assert!(!body.contains(forbidden), "{forbidden} in {body}");
+        }
+    }
+
+    let mut keys: Vec<String> = requests.iter().map(key).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            "carebus:conv-f1",
+            "carebus:conv-f1:company_card",
+            "carebus:conv-f1:company_link",
+            "carebus:conv-f1:company_name",
+            "carebus:conv-f1:contact_card",
+            "carebus:conv-f1:contact_link",
+            "carebus:conv-f1:conversation",
+            "carebus:conv-f1:email",
+            "carebus:conv-f1:source",
+        ],
+        "each write has its own stable key"
+    );
+
+    let lead = by_key(&requests, "carebus:conv-f1");
+    assert_eq!(action(lead), "cards.create");
+    assert_eq!(
+        body_json(lead)["input"]["card_type_code"],
+        json!("crm_lead")
+    );
+    assert_eq!(body_json(lead)["input"]["board_id"], json!("tenant-board"));
+    assert_eq!(body_json(lead)["input"]["list_id"], json!("tenant-intake"));
+
+    let contact = by_key(&requests, "carebus:conv-f1:contact_card");
+    assert_eq!(action(contact), "cards.create");
+    assert_eq!(
+        body_json(contact)["input"]["card_type_code"],
+        json!("crm_contact")
+    );
+    assert_eq!(
+        body_json(contact)["input"]["name"],
+        json!("Ada at Analytical Engines")
+    );
+    assert_eq!(
+        body_json(contact)["input"]["board_id"],
+        json!("tenant-board")
+    );
+
+    let company = by_key(&requests, "carebus:conv-f1:company_card");
+    assert_eq!(action(company), "cards.create");
+    assert_eq!(
+        body_json(company)["input"]["card_type_code"],
+        json!("crm_company")
+    );
+    assert_eq!(
+        body_json(company)["input"]["name"],
+        json!("Analytical Engines")
+    );
+
+    let conversation = by_key(&requests, "carebus:conv-f1:conversation");
+    assert_eq!(action(conversation), "custom_fields.set_value");
+    assert_eq!(body_json(conversation)["input"]["card_id"], json!("lead-1"));
+    assert_eq!(
+        body_json(conversation)["input"]["custom_field_id"],
+        json!("tenant-conversation")
+    );
+    assert_eq!(
+        body_json(conversation)["input"]["content"],
+        json!("conv-f1")
+    );
+
+    let contact_link = by_key(&requests, "carebus:conv-f1:contact_link");
+    assert_eq!(action(contact_link), "trace_links.create");
+    assert_eq!(
+        body_json(contact_link)["input"],
+        json!({
+            "from_type": "card", "from_id": "lead-1",
+            "to_type": "card", "to_id": "contact-1",
+            "kind": "traces",
+        })
+    );
+    let company_link = by_key(&requests, "carebus:conv-f1:company_link");
+    assert_eq!(action(company_link), "trace_links.create");
+    assert_eq!(
+        body_json(company_link)["input"],
+        json!({
+            "from_type": "card", "from_id": "lead-1",
+            "to_type": "card", "to_id": "company-1",
+            "kind": "traces",
+        })
+    );
+
+    for (wanted, field, value) in [
+        (
+            "carebus:conv-f1:source",
+            "tenant-source",
+            "website-contact-form",
+        ),
+        (
+            "carebus:conv-f1:email",
+            "tenant-email",
+            "ada@analytical.example",
+        ),
+        (
+            "carebus:conv-f1:company_name",
+            "tenant-company",
+            "Analytical Engines",
+        ),
+    ] {
+        let request = by_key(&requests, wanted);
+        assert_eq!(action(request), "custom_fields.set_value");
+        assert_eq!(body_json(request)["input"]["card_id"], json!("lead-1"));
+        assert_eq!(body_json(request)["input"]["custom_field_id"], json!(field));
+        assert_eq!(body_json(request)["input"]["content"], json!(value));
+    }
+}
+
+/// @verify=CAPTURE-COMPLETE.2
+#[tokio::test]
+async fn retry_after_partial_capture_completes_once() {
+    let (base, server) = scripted_server(true).await;
+    let get = full_route_env(&base, true);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let target = routes
+        .resolve(Some(ROUTED_TENANT), &get)
+        .expect("the mapped route");
+
+    let error = capture::capture_lead(&target.service, &target.board, &a_capture(), "conv-f2")
+        .await
+        .expect_err("the contact card fails once");
+    assert!(error.starts_with("[retryable]"), "{error}");
+    assert!(error.contains("lead-1"), "{error}");
+    assert!(error.contains("retry the same conversation id"), "{error}");
+
+    let answer = capture::capture_lead(&target.service, &target.board, &a_capture(), "conv-f2")
+        .await
+        .expect("the retry completes the capture");
+    assert_eq!(answer["card_id"], json!("lead-1"));
+    assert_eq!(answer["contact_id"], json!("contact-1"));
+    assert_eq!(answer["company_id"], json!("company-1"));
+    assert_eq!(answer["contact_link_id"], json!("link-contact-1"));
+    assert_eq!(answer["company_link_id"], json!("link-company-1"));
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    let mut by_key: HashMap<String, Vec<&Recorded>> = HashMap::new();
+    for request in &requests {
+        by_key.entry(key(request)).or_default().push(request);
+    }
+    assert_eq!(
+        by_key.len(),
+        9,
+        "one key per logical write across both attempts"
+    );
+    for (wanted, rows) in &by_key {
+        let actions: Vec<String> = rows.iter().map(|request| action(request)).collect();
+        assert!(
+            actions.windows(2).all(|pair| pair[0] == pair[1]),
+            "key {wanted} covers one action: {actions:?}"
+        );
+        let first = body_json(rows[0])["input"].clone();
+        for row in &rows[1..] {
+            assert_eq!(
+                body_json(row)["input"],
+                first,
+                "key {wanted} replays the same input"
+            );
+        }
+    }
+    assert_eq!(
+        by_key["carebus:conv-f2:contact_card"].len(),
+        2,
+        "the failed contact create and its replay share one key"
+    );
+    assert_eq!(
+        by_key["carebus:conv-f2:contact_link"].len(),
+        1,
+        "links run only once the round succeeded"
+    );
+}
+
+/// @verify=CAPTURE-COMPLETE.3
+#[tokio::test]
+async fn unmapped_caller_keeps_global_capture_behaviour() {
+    let (base, server) = scripted_server(false).await;
+    let get = full_route_env(&base, true);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let target = routes
+        .resolve(Some(OTHER_TENANT), &get)
+        .expect("the global route");
+    assert_eq!(target.board.board_id, "global-board");
+    assert!(target.board.conversation_field.is_none());
+    assert!(target.board.contact_card_type.is_none());
+    assert!(target.board.company_card_type.is_none());
+
+    capture::capture_lead(&target.service, &target.board, &a_capture(), "conv-f3")
+        .await
+        .expect("the capture");
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(requests.len(), 4, "the lead plus the three fields only");
+    let creates: Vec<&Recorded> = requests
+        .iter()
+        .filter(|request| action(request) == "cards.create")
+        .collect();
+    assert_eq!(creates.len(), 1, "no contact or company card is created");
+    assert_eq!(
+        body_json(creates[0])["input"]["card_type_code"],
+        json!("crm_lead")
+    );
+    assert_eq!(
+        body_json(creates[0])["input"]["board_id"],
+        json!("global-board")
+    );
+    for request in &requests {
+        assert_eq!(
+            request.headers.get("authorization").map(String::as_str),
+            Some("Bearer global-token")
+        );
+        assert_ne!(action(request), "trace_links.create");
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains("tenant-conversation"), "{body}");
+    }
+}
+
+/// @verify=CAPTURE-COMPLETE.5
+#[tokio::test]
+async fn mapped_route_without_bearer_refuses_and_sends_nothing() {
+    let (base, server) = scripted_server(false).await;
+    let get = full_route_env(&base, false);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let error = routes
+        .resolve(Some(ROUTED_TENANT), &get)
+        .expect_err("no bearer, no capture");
+    assert!(error.starts_with("[permanent]"), "{error}");
+    assert!(error.contains("TENANT_CAPTURE_TOKEN"), "{error}");
+    assert!(
+        server
+            .requests
+            .lock()
+            .expect("an unpoisoned stub")
+            .is_empty(),
+        "no request reaches conveyor and no fallback write happens"
+    );
+}
+
+#[test]
+fn a_blank_optional_route_field_is_refused() {
+    let config = json!({
+        ROUTED_TENANT: {
+            "board_id": "b", "list_id": "l",
+            "source_field": "s", "email_field": "e", "company_field": "c",
+            "conversation_field": " ",
+            "token_env": "TENANT_CAPTURE_TOKEN",
+        }
+    })
+    .to_string();
+    let lookup = client_lookup(&config);
+    let error =
+        CaptureRoutes::from_lookup(&lookup).expect_err("a blank conversation field is refused");
+    assert!(error.starts_with("[permanent]"), "{error}");
+    assert!(error.contains("conversation_field"), "{error}");
 }
