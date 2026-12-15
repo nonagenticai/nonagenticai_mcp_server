@@ -650,16 +650,15 @@ fn invalid_or_blank_route_configuration_is_refused() {
         .expect("malformed JSON is refused");
     assert!(error.starts_with("[permanent]"), "{error}");
 
-    let blank_token = client_lookup(
-        &json!({
-            ROUTED_TENANT: {
-                "board_id": "b", "list_id": "l",
-                "source_field": "s", "email_field": "e", "company_field": "c",
-                "token_env": " ",
-            }
-        })
-        .to_string(),
-    );
+    let blank_config = json!({
+        ROUTED_TENANT: {
+            "board_id": "b", "list_id": "l",
+            "source_field": "s", "email_field": "e", "company_field": "c",
+            "token_env": " ",
+        }
+    })
+    .to_string();
+    let blank_token = client_lookup(&blank_config);
     let error = CaptureRoutes::from_lookup(&blank_token)
         .err()
         .expect("a blank token variable is refused");
