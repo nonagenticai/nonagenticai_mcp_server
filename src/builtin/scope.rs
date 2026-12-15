@@ -46,14 +46,16 @@ pub const MCP_LICENCE_SCOPE: &str = "licence:mcp";
 /// The agent platform's scope key (`LICENCE_SCOPE_PREFIX + AGENT_LICENCE_APP`).
 pub const AGENT_LICENCE_SCOPE: &str = "licence:agent";
 /// The exact builtin tools an `agent` tenant licence may use: website CRM lead capture
-/// (`crm_capture_lead`, `crm_add_note`, `crm_link_contact_company`) and the ebook request.
-/// Deliberately an exact allowlist, not the whole care-bus `crm`/`ebook` namespaces, so the
-/// agent platform cannot read customers or orders through this surface.
+/// (`crm_capture_lead`, `crm_add_note`, `crm_link_contact_company`), the ebook request and the
+/// website non-commercial request's helpdesk ticket (`helpdesk_create_ticket`).
+/// Deliberately an exact allowlist, not the whole care-bus `crm`/`ebook`/`helpdesk` namespaces,
+/// so the agent platform cannot read customers or orders through this surface.
 pub const AGENT_LICENCE_TOOLS: &[&str] = &[
     "crm_capture_lead",
     "crm_add_note",
     "crm_link_contact_company",
     "ebook_request",
+    "helpdesk_create_ticket",
 ];
 /// The agent licence grants no whole namespace (its tools are named in [`AGENT_LICENCE_TOOLS`]).
 pub const AGENT_LICENCE_NAMESPACES: &[&str] = &[];
@@ -364,12 +366,22 @@ mod tests {
             "crm_link_contact_company"
         ));
         assert!(allows(AGENT_LICENCE_SCOPE, "ebook", "ebook_request"));
+        assert!(allows(
+            AGENT_LICENCE_SCOPE,
+            "helpdesk",
+            "helpdesk_create_ticket"
+        ));
         assert!(!allows(AGENT_LICENCE_SCOPE, "crm", "crm_verify_customer"));
         assert!(!allows(AGENT_LICENCE_SCOPE, "order", "order_list"));
         assert!(!allows(
             AGENT_LICENCE_SCOPE,
+            "delivery",
+            "delivery_track_shipment"
+        ));
+        assert!(!allows(
+            AGENT_LICENCE_SCOPE,
             "helpdesk",
-            "helpdesk_create_ticket"
+            "helpdesk_list_tickets"
         ));
         assert!(!allows("", "crm", "crm_capture_lead"));
         assert!(allows("licence:care-bus", "crm", "crm_verify_customer"));
