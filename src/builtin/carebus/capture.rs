@@ -12,16 +12,26 @@
 //! across two calls of the same action would replay the first write instead of making the
 //! second — the bug this comment exists to prevent.
 //!
-//! The board and field ids are tenant configuration, read from the deployment's environment.
+//! The board, field ids and bearer are tenant configuration: the deployment's global
+//! `CONVEYOR_CRM_*` / `CONVEYOR_TOKEN` environment, or a per-caller route from
+//! `CONVEYOR_CRM_TENANTS` when the caller's tenant is named there. A mapped tenant is served
+//! only from its route — a missing token or board refuses, never falling back to the global
+//! configuration; a caller the map does not name keeps the global configuration unchanged.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::builtin::{BuiltinProvider, BuiltinTool, boxed};
 
 use super::client::{self, ServiceClient};
 use super::{schema, success};
+
+/// Environment variable holding the per-tenant capture routes: a JSON object keyed by the
+/// caller's tenant id.
+pub const ROUTES_ENV: &str = "CONVEYOR_CRM_TENANTS";
 
 /// The live tenant's CRM board, its intake lane and the three capture fields.
 #[derive(Clone, Debug)]
@@ -36,22 +46,185 @@ pub struct BoardConfig {
     pub company_field: String,
 }
 
-fn required_env(name: &str) -> Result<String, String> {
-    std::env::var(name)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("[permanent] {name} is not set on the MCP server"))
+/// One caller tenant's capture route: its board and the variable holding its own conveyor
+/// licence bearer.
+#[derive(Clone, Debug)]
+pub struct TenantRoute {
+    pub board: BoardConfig,
+    pub token_env: String,
 }
 
-/// The tenant configuration the capture tools write against.
-pub fn board_config() -> Result<BoardConfig, String> {
+/// The capture routes read from the deployment, keyed by caller tenant id.
+///
+/// An empty map is the deployment's single-tenant configuration: every caller uses the global
+/// `CONVEYOR_CRM_*` / `CONVEYOR_TOKEN` variables. `invalid` carries a configuration error so
+/// the provider refuses every capture call rather than silently serving the wrong tenant.
+#[derive(Clone, Debug, Default)]
+pub struct CaptureRoutes {
+    tenants: BTreeMap<String, TenantRoute>,
+    invalid: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TenantRouteConfig {
+    board_id: String,
+    list_id: String,
+    source_field: String,
+    email_field: String,
+    company_field: String,
+    token_env: String,
+}
+
+/// A caller's resolved write target: the board to write and the client carrying its bearer.
+#[derive(Debug)]
+pub struct CaptureTarget {
+    pub board: BoardConfig,
+    pub service: ServiceClient,
+}
+
+fn env_name(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    matches!(bytes.next(), Some(b'A'..=b'Z'))
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn non_empty(tenant: &str, field: &str, value: String) -> Result<String, String> {
+    if value.trim().is_empty() {
+        Err(format!(
+            "[permanent] {ROUTES_ENV}[{tenant}].{field} must not be empty"
+        ))
+    } else {
+        Ok(value)
+    }
+}
+
+impl CaptureRoutes {
+    /// Parse the routes from a lookup (a map in tests).
+    ///
+    /// Unset or blank `CONVEYOR_CRM_TENANTS` is the empty map. Malformed JSON, an empty tenant
+    /// key, a blank field or an invalid token variable name is a `[permanent]` error.
+    pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let Some(raw) = get(ROUTES_ENV).filter(|value| !value.trim().is_empty()) else {
+            return Ok(Self::default());
+        };
+        let parsed: BTreeMap<String, TenantRouteConfig> = serde_json::from_str(&raw)
+            .map_err(|error| format!("[permanent] {ROUTES_ENV} is not valid JSON: {error}"))?;
+        let mut tenants = BTreeMap::new();
+        for (tenant, route) in parsed {
+            if tenant.trim().is_empty() {
+                return Err(format!(
+                    "[permanent] {ROUTES_ENV} contains an empty tenant key"
+                ));
+            }
+            let token_env = non_empty(&tenant, "token_env", route.token_env)?;
+            if !env_name(&token_env) {
+                return Err(format!(
+                    "[permanent] {ROUTES_ENV}[{tenant}].token_env must be an environment \
+                     variable name (A-Z, 0-9, _)"
+                ));
+            }
+            tenants.insert(
+                tenant.clone(),
+                TenantRoute {
+                    board: BoardConfig {
+                        board_id: non_empty(&tenant, "board_id", route.board_id)?,
+                        list_id: non_empty(&tenant, "list_id", route.list_id)?,
+                        source_field: non_empty(&tenant, "source_field", route.source_field)?,
+                        email_field: non_empty(&tenant, "email_field", route.email_field)?,
+                        company_field: non_empty(&tenant, "company_field", route.company_field)?,
+                    },
+                    token_env,
+                },
+            );
+        }
+        Ok(Self {
+            tenants,
+            invalid: None,
+        })
+    }
+
+    /// [`Self::from_lookup`] over the process environment.
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_lookup(&|key| std::env::var(key).ok())
+    }
+
+    /// A router that refuses every call with `error` (a bad configuration at provider build).
+    pub fn refusing(error: String) -> Self {
+        Self {
+            tenants: BTreeMap::new(),
+            invalid: Some(error),
+        }
+    }
+
+    /// The conveyor client for the caller's tenant either way.
+    ///
+    /// A mapped tenant uses its own bearer variable; a missing token is an error, never a
+    /// fallback to the global `CONVEYOR_TOKEN`. A caller the map does not name (or a caller
+    /// with no tenant) keeps the global configuration.
+    pub fn service_for(
+        &self,
+        caller_tenant: Option<&str>,
+        get: &impl Fn(&str) -> Option<String>,
+    ) -> Result<ServiceClient, String> {
+        if let Some(error) = &self.invalid {
+            return Err(error.clone());
+        }
+        if let Some(route) = caller_tenant.and_then(|tenant| self.tenants.get(tenant)) {
+            return client::conveyor_with_token_from_lookup(&route.token_env, get);
+        }
+        client::conveyor_from_lookup(get)
+    }
+
+    /// Resolve the caller's write target (board and client).
+    ///
+    /// A caller tenant named in the map is served only from its route: a missing token or
+    /// base is an error, never a fallback to the global `CONVEYOR_TOKEN` or board. A caller the
+    /// map does not name (or a caller with no tenant) keeps the global configuration.
+    pub fn resolve(
+        &self,
+        caller_tenant: Option<&str>,
+        get: &impl Fn(&str) -> Option<String>,
+    ) -> Result<CaptureTarget, String> {
+        if let Some(error) = &self.invalid {
+            return Err(error.clone());
+        }
+        if let Some(route) = caller_tenant.and_then(|tenant| self.tenants.get(tenant)) {
+            let service = client::conveyor_with_token_from_lookup(&route.token_env, get)?;
+            return Ok(CaptureTarget {
+                board: route.board.clone(),
+                service,
+            });
+        }
+        Ok(CaptureTarget {
+            board: board_config_from_lookup(get)?,
+            service: client::conveyor_from_lookup(get)?,
+        })
+    }
+}
+
+/// The global capture board from a lookup (`CONVEYOR_CRM_*`).
+pub fn board_config_from_lookup(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<BoardConfig, String> {
+    let required = |name: &str| -> Result<String, String> {
+        get(name)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("[permanent] {name} is not set on the MCP server"))
+    };
     Ok(BoardConfig {
-        board_id: required_env("CONVEYOR_CRM_BOARD_ID")?,
-        list_id: required_env("CONVEYOR_CRM_LIST_ID")?,
-        source_field: required_env("CONVEYOR_CRM_FIELD_SOURCE")?,
-        email_field: required_env("CONVEYOR_CRM_FIELD_EMAIL")?,
-        company_field: required_env("CONVEYOR_CRM_FIELD_COMPANY")?,
+        board_id: required("CONVEYOR_CRM_BOARD_ID")?,
+        list_id: required("CONVEYOR_CRM_LIST_ID")?,
+        source_field: required("CONVEYOR_CRM_FIELD_SOURCE")?,
+        email_field: required("CONVEYOR_CRM_FIELD_EMAIL")?,
+        company_field: required("CONVEYOR_CRM_FIELD_COMPANY")?,
     })
+}
+
+/// The global capture board from the process environment.
+pub fn board_config() -> Result<BoardConfig, String> {
+    board_config_from_lookup(&|key| std::env::var(key).ok())
 }
 
 /// The action's route, exactly as the API serves it.
@@ -244,14 +417,19 @@ pub async fn link_contact_company(
 }
 
 /// Register the three capture tools under the `crm` namespace.
-pub fn register(provider: &mut BuiltinProvider) {
+///
+/// Each call resolves its target from the caller's tenant: a route in `routes` when the caller's
+/// tenant is named there, else the deployment's global environment.
+pub fn register(provider: &mut BuiltinProvider, routes: Arc<CaptureRoutes>) {
+    let lead_routes = Arc::clone(&routes);
     provider.register(BuiltinTool::new(
         "crm",
         "capture_lead",
         "Capture a website prospect as a CRM lead: create the card and set its source, email \
          and company name. Retry with the same conversation_id to finish a partial capture.",
         capture_schema(),
-        Arc::new(|_caller, arguments| {
+        Arc::new(move |caller, arguments| {
+            let routes = Arc::clone(&lead_routes);
             boxed(async move {
                 let capture = Capture {
                     name: text(&arguments, "name")?,
@@ -260,23 +438,29 @@ pub fn register(provider: &mut BuiltinProvider) {
                     company_name: text(&arguments, "company_name")?,
                 };
                 let conversation_id = text(&arguments, "conversation_id")?;
-                let board = board_config()?;
-                let service = client::conveyor()?;
-                success(capture_lead(&service, &board, &capture, &conversation_id).await?)
+                let target =
+                    routes.resolve(caller.tenant_id.as_deref(), &|key| std::env::var(key).ok())?;
+                success(
+                    capture_lead(&target.service, &target.board, &capture, &conversation_id)
+                        .await?,
+                )
             })
         }),
     ));
+    let note_routes = Arc::clone(&routes);
     provider.register(BuiltinTool::new(
         "crm",
         "add_note",
         "Append a note to a CRM card. The same conversation_id replays one note.",
         note_schema(),
-        Arc::new(|_caller, arguments| {
+        Arc::new(move |caller, arguments| {
+            let routes = Arc::clone(&note_routes);
             boxed(async move {
                 let card_id = text(&arguments, "card_id")?;
                 let note = text(&arguments, "note")?;
                 let conversation_id = text(&arguments, "conversation_id")?;
-                let service = client::conveyor()?;
+                let service = routes
+                    .service_for(caller.tenant_id.as_deref(), &|key| std::env::var(key).ok())?;
                 success(add_note(&service, &card_id, &note, &conversation_id).await?)
             })
         }),
@@ -286,13 +470,15 @@ pub fn register(provider: &mut BuiltinProvider) {
         "link_contact_company",
         "Link a lead to its contact and its company. The same conversation_id replays both edges.",
         link_schema(),
-        Arc::new(|_caller, arguments| {
+        Arc::new(move |caller, arguments| {
+            let routes = Arc::clone(&routes);
             boxed(async move {
                 let lead_id = text(&arguments, "lead_id")?;
                 let contact_id = text(&arguments, "contact_id")?;
                 let company_id = text(&arguments, "company_id")?;
                 let conversation_id = text(&arguments, "conversation_id")?;
-                let service = client::conveyor()?;
+                let service = routes
+                    .service_for(caller.tenant_id.as_deref(), &|key| std::env::var(key).ok())?;
                 success(
                     link_contact_company(
                         &service,

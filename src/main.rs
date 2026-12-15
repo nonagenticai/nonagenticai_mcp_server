@@ -247,6 +247,13 @@ async fn serve() -> Result<(), StartupError> {
     // Authentication settings are parsed and validated exactly once: the same configuration
     // builds the `/mcp` middleware and supplies the binding service's gateway application key.
     let auth_config = AuthConfig::from_env()?;
+    // A malformed per-tenant capture route table would misroute CRM writes; refuse startup.
+    mcp_server_rs::builtin::carebus::capture::CaptureRoutes::from_env().map_err(|reason| {
+        mcp_server_rs::error::StartupError::Config(mcp_server_rs::config::ConfigError::Invalid {
+            name: "CONVEYOR_CRM_TENANTS",
+            reason,
+        })
+    })?;
     let pool = db::connect(&cfg.database_url).await?;
     match &cfg.database_migrate_url {
         Some(url) => {

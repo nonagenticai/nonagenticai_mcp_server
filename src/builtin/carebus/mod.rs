@@ -27,14 +27,29 @@ pub mod order;
 pub mod procedures;
 pub mod rules;
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value};
 
 use crate::builtin::provider::{BuiltinProvider, HandlerResult};
 use rmcp::model::CallToolResult;
 
 /// Register the care-bus family — the reference's `mount_carebus`.
+///
+/// The capture tools' per-tenant routes are read from `CONVEYOR_CRM_TENANTS`. A value that
+/// does not parse produces a router that refuses every capture call (never a silent global
+/// fallback); the server binary also validates it at startup.
 pub fn register(provider: &mut BuiltinProvider) {
-    capture::register(provider);
+    let routes = capture::CaptureRoutes::from_env().unwrap_or_else(|error| {
+        tracing::error!(%error, "invalid capture routes; every capture call will be refused");
+        capture::CaptureRoutes::refusing(error)
+    });
+    register_with_routes(provider, Arc::new(routes));
+}
+
+/// Register the care-bus family with explicit capture routes (the test and composition seam).
+pub fn register_with_routes(provider: &mut BuiltinProvider, routes: Arc<capture::CaptureRoutes>) {
+    capture::register(provider, routes);
     crm::register(provider);
     order::register(provider);
     delivery::register(provider);
