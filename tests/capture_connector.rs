@@ -632,8 +632,7 @@ async fn a_mapped_tenant_without_its_token_refuses_and_writes_nothing() {
     let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
     let error = routes
         .resolve(Some(ROUTED_TENANT), &get)
-        .err()
-        .expect("no bearer, no capture");
+        .expect_err("no bearer, no capture");
     assert!(error.starts_with("[permanent]"), "{error}");
     assert!(error.contains("TENANT_CAPTURE_TOKEN"), "{error}");
     assert!(
@@ -645,9 +644,7 @@ async fn a_mapped_tenant_without_its_token_refuses_and_writes_nothing() {
 #[test]
 fn invalid_or_blank_route_configuration_is_refused() {
     let malformed = client_lookup("not json");
-    let error = CaptureRoutes::from_lookup(&malformed)
-        .err()
-        .expect("malformed JSON is refused");
+    let error = CaptureRoutes::from_lookup(&malformed).expect_err("malformed JSON is refused");
     assert!(error.starts_with("[permanent]"), "{error}");
 
     let blank_config = json!({
@@ -659,17 +656,15 @@ fn invalid_or_blank_route_configuration_is_refused() {
     })
     .to_string();
     let blank_token = client_lookup(&blank_config);
-    let error = CaptureRoutes::from_lookup(&blank_token)
-        .err()
-        .expect("a blank token variable is refused");
+    let error =
+        CaptureRoutes::from_lookup(&blank_token).expect_err("a blank token variable is refused");
     assert!(error.contains("token_env"), "{error}");
 
     // A router built from a failed configuration refuses every caller, mapped or not.
     let refusing = CaptureRoutes::refusing(error);
     let error = refusing
         .resolve(Some(OTHER_TENANT), &malformed)
-        .err()
-        .expect("a refusing router writes nothing");
+        .expect_err("a refusing router writes nothing");
     assert!(error.starts_with("[permanent]"), "{error}");
 }
 

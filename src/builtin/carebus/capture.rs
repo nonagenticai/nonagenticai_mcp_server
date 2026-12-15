@@ -76,6 +76,7 @@ struct TenantRouteConfig {
 }
 
 /// A caller's resolved write target: the board to write and the client carrying its bearer.
+#[derive(Debug)]
 pub struct CaptureTarget {
     pub board: BoardConfig,
     pub service: ServiceClient,
