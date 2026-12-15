@@ -137,6 +137,9 @@ pub async fn capture_lead(
 
     // The three field writes are independent; run them concurrently so the whole capture
     // finishes within the agent's 10 s connector timeout (create ~2 s + fields ~2 s in parallel).
+    let source_key = format!("{key}:source");
+    let email_key = format!("{key}:email");
+    let company_key = format!("{key}:company_name");
     let source = invoke(
         service,
         "custom_fields.set_value",
@@ -145,7 +148,7 @@ pub async fn capture_lead(
             "custom_field_id": board.source_field,
             "content": capture.source,
         }),
-        &format!("{key}:source"),
+        &source_key,
     );
     let email = invoke(
         service,
@@ -155,7 +158,7 @@ pub async fn capture_lead(
             "custom_field_id": board.email_field,
             "content": capture.email,
         }),
-        &format!("{key}:email"),
+        &email_key,
     );
     let company = invoke(
         service,
@@ -165,7 +168,7 @@ pub async fn capture_lead(
             "custom_field_id": board.company_field,
             "content": capture.company_name,
         }),
-        &format!("{key}:company_name"),
+        &company_key,
     );
     let (source, email, company) = tokio::join!(source, email, company);
     for result in [source, email, company] {
