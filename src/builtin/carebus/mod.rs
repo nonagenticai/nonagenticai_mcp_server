@@ -1,8 +1,8 @@
 //! The care-bus builtin tools: the reference's 13 tools plus `ebook_request`, the website
 //! channel's book request, `early_access_request`, the website channel's early-access request,
 //! `handover_request`, the website channel's handover request, the conveyor-backed capture
-//! tools (`crm_capture_lead`, `crm_add_note`, `crm_link_contact_company`) and
-//! `helpdesk_create_ticket`.
+//! tools (`crm_capture_lead`, `crm_add_note`, `crm_link_contact_company`,
+//! `crm_record_handover`) and `helpdesk_create_ticket`.
 //!
 //! Ported from the reference `src/builtin/carebus/`. Each tool keeps its reference namespace
 //! (`crm`, `order`, `delivery`, `rules`, `procedures`, `faq`, `ebook`, `early_access`,

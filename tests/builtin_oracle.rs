@@ -60,13 +60,14 @@ fn gated(name: &str) -> bool {
 /// Tools this port adds beyond the pinned reference's inventory. The fixture is the reference's
 /// own `tools/list` output, so an extension is filtered out of the reference comparison and
 /// asserted directly by `tests/builtin_carebus.rs` instead of being written into the fixture.
-const EXTENSIONS: [&str; 7] = [
+const EXTENSIONS: [&str; 8] = [
     "early_access_request",
     "ebook_request",
     "handover_request",
     "crm_capture_lead",
     "crm_add_note",
     "crm_link_contact_company",
+    "crm_record_handover",
     "helpdesk_create_ticket",
 ];
 

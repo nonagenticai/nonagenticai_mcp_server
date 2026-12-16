@@ -46,14 +46,16 @@ pub const MCP_LICENCE_SCOPE: &str = "licence:mcp";
 /// The agent platform's scope key (`LICENCE_SCOPE_PREFIX + AGENT_LICENCE_APP`).
 pub const AGENT_LICENCE_SCOPE: &str = "licence:agent";
 /// The exact builtin tools an `agent` tenant licence may use: website CRM lead capture
-/// (`crm_capture_lead`, `crm_add_note`, `crm_link_contact_company`), the ebook request and the
-/// website non-commercial request's helpdesk ticket (`helpdesk_create_ticket`).
+/// (`crm_capture_lead`, `crm_add_note`, `crm_link_contact_company`), website chat handover
+/// recording (`crm_record_handover`), the ebook request and the website non-commercial
+/// request's helpdesk ticket (`helpdesk_create_ticket`).
 /// Deliberately an exact allowlist, not the whole care-bus `crm`/`ebook`/`helpdesk` namespaces,
 /// so the agent platform cannot read customers or orders through this surface.
 pub const AGENT_LICENCE_TOOLS: &[&str] = &[
     "crm_capture_lead",
     "crm_add_note",
     "crm_link_contact_company",
+    "crm_record_handover",
     "ebook_request",
     "helpdesk_create_ticket",
 ];
@@ -365,6 +367,7 @@ mod tests {
             "crm",
             "crm_link_contact_company"
         ));
+        assert!(allows(AGENT_LICENCE_SCOPE, "crm", "crm_record_handover"));
         assert!(allows(AGENT_LICENCE_SCOPE, "ebook", "ebook_request"));
         assert!(allows(
             AGENT_LICENCE_SCOPE,

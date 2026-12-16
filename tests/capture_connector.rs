@@ -21,7 +21,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use serde_json::{Value, json};
 
-use mcp_server_rs::builtin::carebus::capture::{self, BoardConfig, Capture, CaptureRoutes};
+use mcp_server_rs::builtin::carebus::capture::{
+    self, BoardConfig, Capture, CaptureRoutes, Handover,
+};
 use mcp_server_rs::builtin::carebus::{client, helpdesk};
 
 // ── a loopback upstream that records every request ────────────────────────────────────────
@@ -132,6 +134,12 @@ fn board() -> BoardConfig {
         email_field: "field-email".to_owned(),
         company_field: "field-company".to_owned(),
         conversation_field: None,
+        origin_field: None,
+        landing_page_field: None,
+        referrer_field: None,
+        utm_source_field: None,
+        utm_medium_field: None,
+        utm_campaign_field: None,
         contact_card_type: None,
         company_card_type: None,
     }
@@ -177,6 +185,12 @@ async fn a_captured_lead_creates_the_card_and_sets_three_fields() {
         source: "website-contact-form".to_owned(),
         email: "ada@analytical.example".to_owned(),
         company_name: "Analytical Engines".to_owned(),
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
     };
     let answer = capture::capture_lead(&conveyor(&base), &board(), &capture, "conv-1")
         .await
@@ -318,6 +332,12 @@ async fn a_repeated_capture_sends_the_same_key_and_card() {
         source: "website-contact-form".to_owned(),
         email: "kathleen@langley.example".to_owned(),
         company_name: "Langley Research".to_owned(),
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
     };
     let client = conveyor(&base);
     let first = capture::capture_lead(&client, &board(), &capture, "conv-3")
@@ -437,6 +457,12 @@ async fn a_prefixed_conversation_id_is_not_prefixed_twice() {
         source: "s".to_owned(),
         email: "e@x.test".to_owned(),
         company_name: "c".to_owned(),
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
     };
     capture::capture_lead(&conveyor(&base), &board(), &capture, "carebus:conv-5")
         .await
@@ -552,6 +578,12 @@ fn a_capture() -> Capture {
         source: "website-contact-form".to_owned(),
         email: "ada@analytical.example".to_owned(),
         company_name: "Analytical Engines".to_owned(),
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
     }
 }
 
@@ -790,6 +822,12 @@ fn full_route_env(base: &str, with_tenant_token: bool) -> impl Fn(&str) -> Optio
                     "email_field": "tenant-email",
                     "company_field": "tenant-company",
                     "conversation_field": "tenant-conversation",
+                    "origin_field": "tenant-origin",
+                    "landing_page_field": "tenant-landing",
+                    "referrer_field": "tenant-referrer",
+                    "utm_source_field": "tenant-utm-source",
+                    "utm_medium_field": "tenant-utm-medium",
+                    "utm_campaign_field": "tenant-utm-campaign",
                     "contact_card_type": "crm_contact",
                     "company_card_type": "crm_company",
                     "token_env": "TENANT_CAPTURE_TOKEN",
@@ -1101,4 +1139,706 @@ fn a_blank_optional_route_field_is_refused() {
         CaptureRoutes::from_lookup(&lookup).expect_err("a blank conversation field is refused");
     assert!(error.starts_with("[permanent]"), "{error}");
     assert!(error.contains("conversation_field"), "{error}");
+}
+
+// ── website chat handover recording ──────────────────────────────────────────────────────
+
+/// A deterministic upstream for handover and attribution tests: `cards.create` returns a fixed
+/// card id, `cards.comment` a fixed comment id, and an optional key suffix fails once with a 500
+/// so partial-write retries can be exercised.
+#[derive(Clone, Default)]
+struct HandoverStub {
+    requests: Arc<Mutex<Vec<Recorded>>>,
+    fail_suffix_once: Arc<Mutex<Option<String>>>,
+}
+
+async fn handover_server(fail_suffix_once: Option<&str>) -> (String, HandoverStub) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the handover stub");
+    let address = listener.local_addr().expect("a loopback address");
+    let state = HandoverStub {
+        requests: Arc::default(),
+        fail_suffix_once: Arc::new(Mutex::new(fail_suffix_once.map(str::to_owned))),
+    };
+    let app = Router::new()
+        .fallback(any(handover_handle))
+        .with_state(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{address}"), state)
+}
+
+async fn handover_handle(State(state): State<HandoverStub>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = to_bytes(body, 1024 * 1024)
+        .await
+        .expect("the body")
+        .to_vec();
+    let headers = parts
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        })
+        .collect();
+    let recorded = Recorded {
+        method: parts.method.as_str().to_owned(),
+        path: parts.uri.path().to_owned(),
+        query: parts.uri.query().map(str::to_owned),
+        headers,
+        body: body.clone(),
+    };
+    let key = recorded
+        .headers
+        .get("idempotency-key")
+        .cloned()
+        .unwrap_or_default();
+    state
+        .requests
+        .lock()
+        .expect("an unpoisoned stub")
+        .push(recorded);
+    let should_fail = {
+        let fail = state.fail_suffix_once.lock().expect("an unpoisoned flag");
+        fail.as_deref()
+            .map(|suffix| key.ends_with(suffix))
+            .unwrap_or(false)
+    };
+    if should_fail {
+        *state.fail_suffix_once.lock().expect("an unpoisoned flag") = None;
+        return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
+    }
+    let action = parts
+        .uri
+        .path()
+        .trim_start_matches("/api/actions/")
+        .trim_end_matches("/invocations");
+    let reply = match action {
+        "cards.create" => json!({ "output": { "id": "handover-card-1" } }),
+        "cards.comment" => json!({ "output": { "id": "handover-comment-1" } }),
+        _ => json!({ "output": {} }),
+    };
+    (StatusCode::CREATED, axum::Json(reply)).into_response()
+}
+
+fn a_handover() -> Handover {
+    Handover {
+        conversation_id: "conv-h1".to_owned(),
+        handover_id: Some("h-1".to_owned()),
+        reason: Some("billing question".to_owned()),
+        name: Some("Ada".to_owned()),
+        email: Some("ada@analytical.example".to_owned()),
+        company_name: Some("Analytical Engines".to_owned()),
+        subject: Some("Invoice copy".to_owned()),
+        summary: Some("Asked for a copy of invoice 42".to_owned()),
+    }
+}
+
+fn handover_board() -> BoardConfig {
+    BoardConfig {
+        conversation_field: Some("field-conversation".to_owned()),
+        ..board()
+    }
+}
+
+/// @verify=HANDOVER-CRM.1
+#[tokio::test]
+async fn a_recorded_handover_creates_card_fields_and_comment_with_distinct_keys() {
+    let (base, server) = handover_server(None).await;
+    let answer = capture::record_handover(&conveyor(&base), &handover_board(), &a_handover())
+        .await
+        .expect("the handover");
+    assert_eq!(
+        answer,
+        json!({
+            "card_id": "handover-card-1",
+            "comment_id": "handover-comment-1",
+            "board_id": "board-1",
+            "conversation_id": "conv-h1",
+            "handover_id": "h-1",
+            "idempotency_key": "carebus:conv-h1:handover:h-1",
+        })
+    );
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(requests.len(), 6, "create, four fields and the comment");
+    let creates: Vec<&Recorded> = requests
+        .iter()
+        .filter(|request| action(request) == "cards.create")
+        .collect();
+    assert_eq!(creates.len(), 1);
+    let create = creates[0];
+    assert_eq!(key(create), "carebus:conv-h1:handover:h-1");
+    let input = &body_json(create)["input"];
+    assert_eq!(input["board_id"], json!("board-1"));
+    assert_eq!(input["list_id"], json!("intake-1"));
+    assert_eq!(input["card_type_code"], json!("crm_lead"));
+    assert_eq!(input["name"], json!("Website handover h-1: Invoice copy"));
+    assert_eq!(
+        input["meta"],
+        json!({
+            "handover_id": "h-1",
+            "conversation_id": "conv-h1",
+            "reason": "billing question",
+            "source": "website_chat_handover",
+        })
+    );
+    let description = input["description"].as_str().expect("a description");
+    for fact in [
+        "Handover: h-1",
+        "Reason: billing question",
+        "Conversation: conv-h1",
+        "Name: Ada",
+        "Email: ada@analytical.example",
+        "Company: Analytical Engines",
+        "Subject: Invoice copy",
+        "Summary: Asked for a copy of invoice 42",
+    ] {
+        assert!(
+            description.contains(fact),
+            "{fact} missing from {description}"
+        );
+    }
+
+    let fields: HashMap<String, (String, String)> = requests
+        .iter()
+        .filter(|request| action(request) == "custom_fields.set_value")
+        .map(|request| {
+            let input = &body_json(request)["input"];
+            (
+                key(request),
+                (
+                    input["custom_field_id"]
+                        .as_str()
+                        .expect("a field id")
+                        .to_owned(),
+                    input["content"].as_str().expect("a value").to_owned(),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        HashMap::from([
+            (
+                "carebus:conv-h1:handover:h-1:source".to_owned(),
+                (
+                    "field-source".to_owned(),
+                    "website_chat_handover".to_owned()
+                )
+            ),
+            (
+                "carebus:conv-h1:handover:h-1:email".to_owned(),
+                (
+                    "field-email".to_owned(),
+                    "ada@analytical.example".to_owned()
+                )
+            ),
+            (
+                "carebus:conv-h1:handover:h-1:company_name".to_owned(),
+                ("field-company".to_owned(), "Analytical Engines".to_owned())
+            ),
+            (
+                "carebus:conv-h1:handover:h-1:conversation".to_owned(),
+                ("field-conversation".to_owned(), "conv-h1".to_owned())
+            ),
+        ])
+    );
+    let comment = by_key(&requests, "carebus:conv-h1:handover:h-1:comment");
+    assert_eq!(action(comment), "cards.comment");
+    assert_eq!(
+        body_json(comment)["input"],
+        json!({
+            "id": "handover-card-1",
+            "body": "Website chat handover h-1 (billing question): Asked for a copy of invoice 42",
+        })
+    );
+    for request in &requests {
+        assert_eq!(
+            request.headers.get("authorization").map(String::as_str),
+            Some("Bearer licence-token")
+        );
+    }
+}
+
+/// @verify=HANDOVER-CRM.2
+#[tokio::test]
+async fn an_anonymous_handover_records_only_the_source_field_and_no_comment() {
+    let (base, server) = handover_server(None).await;
+    let handover = Handover {
+        conversation_id: "conv-anon".to_owned(),
+        handover_id: None,
+        reason: None,
+        name: None,
+        email: None,
+        company_name: None,
+        subject: None,
+        summary: None,
+    };
+    let answer = capture::record_handover(&conveyor(&base), &board(), &handover)
+        .await
+        .expect("the handover");
+    assert_eq!(answer["card_id"], json!("handover-card-1"));
+    assert_eq!(answer["comment_id"], Value::Null);
+    assert_eq!(answer["handover_id"], Value::Null);
+    assert_eq!(
+        answer["idempotency_key"],
+        json!("carebus:conv-anon:handover:latest")
+    );
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(requests.len(), 2, "create plus the source field only");
+    let create = by_key(&requests, "carebus:conv-anon:handover:latest");
+    assert_eq!(action(create), "cards.create");
+    assert_eq!(
+        body_json(create)["input"]["name"],
+        json!("Website handover: conv-anon")
+    );
+    assert_eq!(
+        body_json(create)["input"]["meta"],
+        json!({
+            "conversation_id": "conv-anon",
+            "source": "website_chat_handover",
+        })
+    );
+    assert_eq!(
+        body_json(create)["input"]["description"],
+        json!("Conversation: conv-anon")
+    );
+    let source = by_key(&requests, "carebus:conv-anon:handover:latest:source");
+    assert_eq!(action(source), "custom_fields.set_value");
+    assert_eq!(
+        body_json(source)["input"]["custom_field_id"],
+        json!("field-source")
+    );
+    assert_eq!(
+        body_json(source)["input"]["content"],
+        json!("website_chat_handover")
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| action(request) != "cards.comment"),
+        "no comment without subject, summary or reason"
+    );
+}
+
+/// @verify=HANDOVER-CRM.3
+#[tokio::test]
+async fn handover_keys_fall_back_to_latest_and_never_double_prefix() {
+    let (base, server) = handover_server(None).await;
+    let client = conveyor(&base);
+    let absent = Handover {
+        conversation_id: "carebus:conv-key".to_owned(),
+        handover_id: Some("   ".to_owned()),
+        reason: Some("needs a person".to_owned()),
+        name: None,
+        email: None,
+        company_name: None,
+        subject: Some("Callback".to_owned()),
+        summary: None,
+    };
+    capture::record_handover(&client, &board(), &absent)
+        .await
+        .expect("blank handover id uses latest");
+    let prefixed = Handover {
+        conversation_id: "carebus:conv-key2".to_owned(),
+        handover_id: Some("handover: h-7 ".to_owned()),
+        reason: None,
+        name: Some("Ada".to_owned()),
+        email: None,
+        company_name: None,
+        subject: None,
+        summary: None,
+    };
+    capture::record_handover(&client, &board(), &prefixed)
+        .await
+        .expect("prefixed ids are not repeated");
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    let keys: Vec<String> = requests.iter().map(key).collect();
+    for wanted in [
+        "carebus:conv-key:handover:latest",
+        "carebus:conv-key:handover:latest:source",
+        "carebus:conv-key:handover:latest:comment",
+        "carebus:conv-key2:handover:h-7",
+        "carebus:conv-key2:handover:h-7:source",
+    ] {
+        assert!(
+            keys.contains(&wanted.to_owned()),
+            "{wanted} missing from {keys:?}"
+        );
+    }
+    for value in &keys {
+        assert!(!value.is_empty());
+        assert!(!value.contains("carebus:carebus:"), "{value}");
+        assert!(!value.contains("handover:handover:"), "{value}");
+    }
+}
+
+/// @verify=HANDOVER-CRM.4
+#[tokio::test]
+async fn a_partial_handover_failure_retries_under_the_same_keys() {
+    let (base, server) = handover_server(Some(":email")).await;
+    let client = conveyor(&base);
+    let handover = a_handover();
+    let error = capture::record_handover(&client, &handover_board(), &handover)
+        .await
+        .expect_err("the email write fails once");
+    assert!(error.starts_with("[retryable]"), "{error}");
+    assert!(error.contains("handover-card-1"), "{error}");
+    assert!(error.contains("conversation_id"), "{error}");
+    assert!(error.contains("handover_id"), "{error}");
+    assert!(error.contains("retry"), "{error}");
+
+    let answer = capture::record_handover(&client, &handover_board(), &handover)
+        .await
+        .expect("the retry completes the handover");
+    assert_eq!(answer["card_id"], json!("handover-card-1"));
+    assert_eq!(answer["comment_id"], json!("handover-comment-1"));
+    assert_eq!(
+        answer["idempotency_key"],
+        json!("carebus:conv-h1:handover:h-1")
+    );
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    let mut grouped: HashMap<String, Vec<&Recorded>> = HashMap::new();
+    for request in &requests {
+        grouped.entry(key(request)).or_default().push(request);
+    }
+    assert_eq!(
+        grouped.len(),
+        6,
+        "one key per logical write across both attempts"
+    );
+    for (wanted, rows) in &grouped {
+        let actions: Vec<String> = rows.iter().map(|request| action(request)).collect();
+        assert!(
+            actions.windows(2).all(|pair| pair[0] == pair[1]),
+            "key {wanted} covers one action: {actions:?}"
+        );
+        let first = body_json(rows[0])["input"].clone();
+        for row in &rows[1..] {
+            assert_eq!(
+                body_json(row)["input"],
+                first,
+                "key {wanted} replays the same input"
+            );
+        }
+    }
+    assert_eq!(
+        grouped["carebus:conv-h1:handover:h-1:email"].len(),
+        2,
+        "the failed email write and its replay share one key"
+    );
+    assert_eq!(
+        grouped["carebus:conv-h1:handover:h-1"].len(),
+        2,
+        "the create replays under the same key"
+    );
+}
+
+/// @verify=HANDOVER-CRM.5
+#[tokio::test]
+async fn resolve_mapped_uses_the_global_board_when_the_tenant_map_is_empty() {
+    let (base, _server) = handover_server(None).await;
+    let get = global_env(&base);
+    let routes = CaptureRoutes::from_lookup(&get).expect("empty routes");
+    for tenant in [Some(OTHER_TENANT), None] {
+        let target = routes
+            .resolve_mapped(tenant, &get)
+            .expect("single-tenant global route");
+        assert_eq!(target.board.board_id, "global-board");
+    }
+}
+
+/// @verify=HANDOVER-CRM.6
+#[tokio::test]
+async fn resolve_mapped_refuses_an_unmapped_tenant_when_the_map_is_configured() {
+    let (base, server) = handover_server(None).await;
+    let get = full_route_env(&base, true);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let mapped = routes
+        .resolve_mapped(Some(ROUTED_TENANT), &get)
+        .expect("the mapped route");
+    assert_eq!(mapped.board.board_id, "tenant-board");
+
+    let error = routes
+        .resolve_mapped(Some(OTHER_TENANT), &get)
+        .expect_err("an unmapped tenant has no handover route");
+    assert!(error.starts_with("[permanent]"), "{error}");
+    assert!(error.contains("CONVEYOR_CRM_TENANTS"), "{error}");
+    assert!(error.contains(OTHER_TENANT), "{error}");
+
+    let error = routes
+        .resolve_mapped(None, &get)
+        .expect_err("a caller without a tenant has no handover route");
+    assert!(error.starts_with("[permanent]"), "{error}");
+    assert!(
+        server
+            .requests
+            .lock()
+            .expect("an unpoisoned stub")
+            .is_empty(),
+        "no request falls back to the global board"
+    );
+}
+
+fn global_env(base: &str) -> impl Fn(&str) -> Option<String> + '_ {
+    let base = base.to_owned();
+    move |key: &str| match key {
+        "CONVEYOR_URL" => Some(base.clone()),
+        "CONVEYOR_TOKEN" => Some("global-token".to_owned()),
+        "CONVEYOR_CRM_BOARD_ID" => Some("global-board".to_owned()),
+        "CONVEYOR_CRM_LIST_ID" => Some("global-intake".to_owned()),
+        "CONVEYOR_CRM_FIELD_SOURCE" => Some("global-source".to_owned()),
+        "CONVEYOR_CRM_FIELD_EMAIL" => Some("global-email".to_owned()),
+        "CONVEYOR_CRM_FIELD_COMPANY" => Some("global-company".to_owned()),
+        _ => None,
+    }
+}
+
+// ── website attribution on the lead capture ──────────────────────────────────────────────
+
+fn attributed_capture() -> Capture {
+    Capture {
+        name: "Ada at Analytical Engines".to_owned(),
+        source: "website-contact-form".to_owned(),
+        email: "ada@analytical.example".to_owned(),
+        company_name: "Analytical Engines".to_owned(),
+        origin: Some("website".to_owned()),
+        landing_page: Some("/pricing".to_owned()),
+        referrer: Some("https://search.example/".to_owned()),
+        utm_source: Some("newsletter".to_owned()),
+        utm_medium: Some("email".to_owned()),
+        utm_campaign: Some("spring".to_owned()),
+    }
+}
+
+fn attributed_board() -> BoardConfig {
+    BoardConfig {
+        origin_field: Some("field-origin".to_owned()),
+        landing_page_field: Some("field-landing".to_owned()),
+        referrer_field: Some("field-referrer".to_owned()),
+        utm_source_field: Some("field-utm-source".to_owned()),
+        utm_medium_field: Some("field-utm-medium".to_owned()),
+        utm_campaign_field: Some("field-utm-campaign".to_owned()),
+        ..board()
+    }
+}
+
+/// @verify=CAPTURE-ATTRIBUTION.1
+#[tokio::test]
+async fn a_mapped_route_records_website_attribution_fields_with_distinct_keys() {
+    let (base, server) = scripted_server(false).await;
+    let get = full_route_env(&base, true);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let target = routes
+        .resolve(Some(ROUTED_TENANT), &get)
+        .expect("the mapped route");
+
+    let answer = capture::capture_lead(
+        &target.service,
+        &target.board,
+        &attributed_capture(),
+        "conv-a1",
+    )
+    .await
+    .expect("the capture");
+    assert_eq!(answer["card_id"], json!("lead-1"));
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(
+        requests.len(),
+        15,
+        "base lead record plus six attribution fields"
+    );
+    for (wanted, field, value) in [
+        ("carebus:conv-a1:origin", "tenant-origin", "website"),
+        ("carebus:conv-a1:landing_page", "tenant-landing", "/pricing"),
+        (
+            "carebus:conv-a1:referrer",
+            "tenant-referrer",
+            "https://search.example/",
+        ),
+        (
+            "carebus:conv-a1:utm_source",
+            "tenant-utm-source",
+            "newsletter",
+        ),
+        ("carebus:conv-a1:utm_medium", "tenant-utm-medium", "email"),
+        (
+            "carebus:conv-a1:utm_campaign",
+            "tenant-utm-campaign",
+            "spring",
+        ),
+    ] {
+        let request = by_key(&requests, wanted);
+        assert_eq!(action(request), "custom_fields.set_value");
+        assert_eq!(body_json(request)["input"]["card_id"], json!("lead-1"));
+        assert_eq!(body_json(request)["input"]["custom_field_id"], json!(field));
+        assert_eq!(body_json(request)["input"]["content"], json!(value));
+    }
+}
+
+/// @verify=CAPTURE-ATTRIBUTION.2
+#[tokio::test]
+async fn absent_or_blank_attribution_writes_nothing() {
+    let (base, server) = scripted_server(false).await;
+    let get = full_route_env(&base, true);
+    let routes = CaptureRoutes::from_lookup(&get).expect("the routes parse");
+    let target = routes
+        .resolve(Some(ROUTED_TENANT), &get)
+        .expect("the mapped route");
+    let capture = Capture {
+        name: "Ada at Analytical Engines".to_owned(),
+        source: "website-contact-form".to_owned(),
+        email: "ada@analytical.example".to_owned(),
+        company_name: "Analytical Engines".to_owned(),
+        origin: None,
+        landing_page: Some("   ".to_owned()),
+        referrer: None,
+        utm_source: Some(String::new()),
+        utm_medium: None,
+        utm_campaign: None,
+    };
+    capture::capture_lead(&target.service, &target.board, &capture, "conv-a2")
+        .await
+        .expect("the capture");
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(
+        requests.len(),
+        9,
+        "no attribution writes for absent or blank values"
+    );
+    for suffix in [
+        "origin",
+        "landing_page",
+        "referrer",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+    ] {
+        let wanted = format!("carebus:conv-a2:{suffix}");
+        assert!(
+            requests.iter().all(|request| key(request) != wanted),
+            "unexpected attribution write {wanted}"
+        );
+    }
+}
+
+/// @verify=CAPTURE-ATTRIBUTION.3
+#[tokio::test]
+async fn attribution_is_a_no_op_when_the_route_configures_no_field() {
+    let (base, server) = scripted_server(false).await;
+    capture::capture_lead(&conveyor(&base), &board(), &attributed_capture(), "conv-a3")
+        .await
+        .expect("the capture");
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(
+        requests.len(),
+        4,
+        "only the lead and its three required fields"
+    );
+    for suffix in [
+        "origin",
+        "landing_page",
+        "referrer",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+    ] {
+        let wanted = format!("carebus:conv-a3:{suffix}");
+        assert!(
+            requests.iter().all(|request| key(request) != wanted),
+            "unexpected attribution write {wanted}"
+        );
+    }
+}
+
+/// @verify=CAPTURE-ATTRIBUTION.4
+#[tokio::test]
+async fn a_partial_attribution_failure_retries_under_the_same_keys() {
+    let (base, server) = handover_server(Some(":utm_medium")).await;
+    let client = conveyor(&base);
+    let capture = attributed_capture();
+    let error = capture::capture_lead(&client, &attributed_board(), &capture, "conv-a4")
+        .await
+        .expect_err("the utm_medium write fails once");
+    assert!(error.starts_with("[retryable]"), "{error}");
+    assert!(error.contains("handover-card-1"), "{error}");
+    assert!(error.contains("retry the same conversation id"), "{error}");
+
+    let answer = capture::capture_lead(&client, &attributed_board(), &capture, "conv-a4")
+        .await
+        .expect("the retry completes the capture");
+    assert_eq!(answer["card_id"], json!("handover-card-1"));
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    let mut grouped: HashMap<String, Vec<&Recorded>> = HashMap::new();
+    for request in &requests {
+        grouped.entry(key(request)).or_default().push(request);
+    }
+    assert_eq!(
+        grouped.len(),
+        10,
+        "create, three required fields and six attribution fields"
+    );
+    for (wanted, rows) in &grouped {
+        let actions: Vec<String> = rows.iter().map(|request| action(request)).collect();
+        assert!(
+            actions.windows(2).all(|pair| pair[0] == pair[1]),
+            "key {wanted} covers one action: {actions:?}"
+        );
+        let first = body_json(rows[0])["input"].clone();
+        for row in &rows[1..] {
+            assert_eq!(
+                body_json(row)["input"],
+                first,
+                "key {wanted} replays the same input"
+            );
+        }
+    }
+    assert_eq!(
+        grouped["carebus:conv-a4:utm_medium"].len(),
+        2,
+        "the failed attribution write and its replay share one key"
+    );
+}
+
+#[test]
+fn a_blank_attribution_route_field_is_refused() {
+    let mut route = json!({
+        "board_id": "b", "list_id": "l",
+        "source_field": "s", "email_field": "e", "company_field": "c",
+        "token_env": "TENANT_CAPTURE_TOKEN",
+    });
+    for field in [
+        "origin_field",
+        "landing_page_field",
+        "referrer_field",
+        "utm_source_field",
+        "utm_medium_field",
+        "utm_campaign_field",
+    ] {
+        route[field] = json!(" ");
+        let config = json!({ ROUTED_TENANT: route.clone() }).to_string();
+        let lookup = client_lookup(&config);
+        let error =
+            CaptureRoutes::from_lookup(&lookup).expect_err("a blank attribution field is refused");
+        assert!(error.starts_with("[permanent]"), "{field}: {error}");
+        assert!(error.contains(field), "{field}: {error}");
+        assert!(
+            route
+                .as_object_mut()
+                .expect("a route object")
+                .remove(field)
+                .is_some()
+        );
+    }
 }
