@@ -24,6 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -930,13 +931,14 @@ fn trim_optional(value: Option<&str>) -> Option<String> {
 
 impl Handover {
     /// The same handover with every optional fact trimmed and blanks dropped, so the handler
-    /// and a direct caller agree on what counts as absent.
+    /// and a direct caller agree on what counts as absent. A wire party id (`wc:<uuid>` for an
+    /// anonymous web chat visitor) is an internal reference, never a visitor name: it is dropped.
     fn normalized(&self) -> Self {
         Self {
             conversation_id: self.conversation_id.clone(),
             handover_id: trim_optional(self.handover_id.as_deref()),
             reason: trim_optional(self.reason.as_deref()),
-            name: trim_optional(self.name.as_deref()),
+            name: trim_optional(self.name.as_deref()).filter(|name| !is_wire_party_id(name)),
             email: trim_optional(self.email.as_deref()),
             company_name: trim_optional(self.company_name.as_deref()),
             subject: trim_optional(self.subject.as_deref()),
@@ -1020,6 +1022,38 @@ fn handover_comment_body(handover: &Handover) -> Option<String> {
         body.push_str(&format!(": {detail}"));
     }
     Some(bounded(&body, 2000))
+}
+
+/// A wire party id (`wc:<uuid>` for an anonymous web chat visitor, or a `web:` prefix): an
+/// internal channel reference, not a human name.
+fn is_wire_party_id(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.starts_with("wc:") || lower.starts_with("web:")
+}
+
+/// [`record_handover`] with bounded retries for retryable failures. A partial failure leaves the
+/// card (and any succeeding writes) behind; retrying the same call replays those idempotent keys
+/// and finishes only the missing writes. Permanent errors are returned immediately.
+pub async fn record_handover_retrying(
+    service: &ServiceClient,
+    board: &BoardConfig,
+    handover: &Handover,
+) -> Result<Value, String> {
+    const ATTEMPTS: u32 = 3;
+    let mut last = None;
+    for attempt in 0..ATTEMPTS {
+        match record_handover(service, board, handover).await {
+            Ok(value) => return Ok(value),
+            Err(error) if error.starts_with("[permanent]") => return Err(error),
+            Err(error) => {
+                last = Some(error);
+                if attempt + 1 < ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(100 * u64::from(attempt + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| "[retryable] handover record failed".to_owned()))
 }
 
 /// Record a website chat handover as a `crm_lead` card with its fields and handover note.
@@ -1283,7 +1317,7 @@ pub fn register(provider: &mut BuiltinProvider, routes: Arc<CaptureRoutes>) {
                 };
                 let target = routes
                     .resolve_mapped(caller.tenant_id.as_deref(), &|key| std::env::var(key).ok())?;
-                success(record_handover(&target.service, &target.board, &handover).await?)
+                success(record_handover_retrying(&target.service, &target.board, &handover).await?)
             })
         }),
     ));

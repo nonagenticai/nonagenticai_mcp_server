@@ -1428,6 +1428,59 @@ async fn an_anonymous_handover_records_only_the_source_field_and_no_comment() {
     );
 }
 
+/// @verify=HANDOVER-CRM.5
+#[tokio::test]
+async fn a_wire_party_id_is_not_written_as_the_visitor_name() {
+    let (base, server) = handover_server(None).await;
+    let handover = Handover {
+        conversation_id: "conv-wire".to_owned(),
+        handover_id: Some("h-wire".to_owned()),
+        reason: Some("customer_asked".to_owned()),
+        name: Some("wc:32e23aa0-3613-4634-b651-6ac82eb2984b".to_owned()),
+        email: None,
+        company_name: None,
+        subject: Some("Please connect me to a human".to_owned()),
+        summary: None,
+    };
+    capture::record_handover(&conveyor(&base), &board(), &handover)
+        .await
+        .expect("the handover");
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    let create = by_key(&requests, "carebus:conv-wire:handover:h-wire");
+    assert_eq!(
+        body_json(create)["input"]["name"],
+        json!("Website handover h-wire: Please connect me to a human")
+    );
+    let description = body_json(create)["input"]["description"]
+        .as_str()
+        .expect("description");
+    assert!(!description.contains("wc:"), "{description}");
+    assert!(!description.contains("Name:"), "{description}");
+}
+
+/// @verify=HANDOVER-CRM.6
+#[tokio::test]
+async fn a_transient_partial_handover_failure_is_retried_in_the_call() {
+    let (base, server) = handover_server(Some(":email")).await;
+    let handover = a_handover();
+    let answer = capture::record_handover_retrying(&conveyor(&base), &handover_board(), &handover)
+        .await
+        .expect("the retry finishes the handover");
+    assert_eq!(answer["card_id"], json!("handover-card-1"));
+    assert_eq!(answer["comment_id"], json!("handover-comment-1"));
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    let creates = requests
+        .iter()
+        .filter(|request| action(request) == "cards.create")
+        .count();
+    assert_eq!(creates, 2, "the create replays under the same key");
+    let emails = requests
+        .iter()
+        .filter(|request| key(request).ends_with(":email"))
+        .count();
+    assert_eq!(emails, 2, "the failed field is retried");
+}
+
 /// @verify=HANDOVER-CRM.3
 #[tokio::test]
 async fn handover_keys_fall_back_to_latest_and_never_double_prefix() {
