@@ -1451,7 +1451,8 @@ async fn a_wire_party_id_is_not_written_as_the_visitor_name() {
         body_json(create)["input"]["name"],
         json!("Website handover h-wire: Please connect me to a human")
     );
-    let description = body_json(create)["input"]["description"]
+    let create_body = body_json(create);
+    let description = create_body["input"]["description"]
         .as_str()
         .expect("description");
     assert!(!description.contains("wc:"), "{description}");
