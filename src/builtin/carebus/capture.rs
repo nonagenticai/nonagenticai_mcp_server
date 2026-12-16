@@ -1057,6 +1057,7 @@ pub async fn record_handover(
     .await?;
     let id = card_id(&created)?;
 
+    let source_key = format!("{base}:source");
     let source = invoke(
         service,
         "custom_fields.set_value",
@@ -1065,7 +1066,7 @@ pub async fn record_handover(
             "custom_field_id": board.source_field,
             "content": "website_chat_handover",
         }),
-        &format!("{base}:source"),
+        &source_key,
     );
     let email = async {
         match handover.email.as_deref() {
@@ -1231,13 +1232,14 @@ pub fn register(provider: &mut BuiltinProvider, routes: Arc<CaptureRoutes>) {
             })
         }),
     ));
+    let link_routes = Arc::clone(&routes);
     provider.register(BuiltinTool::new(
         "crm",
         "link_contact_company",
         "Link a lead to its contact and its company. The same conversation_id replays both edges.",
         link_schema(),
         Arc::new(move |caller, arguments| {
-            let routes = Arc::clone(&routes);
+            let routes = Arc::clone(&link_routes);
             boxed(async move {
                 let lead_id = text(&arguments, "lead_id")?;
                 let contact_id = text(&arguments, "contact_id")?;
