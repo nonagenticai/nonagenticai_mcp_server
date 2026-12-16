@@ -461,6 +461,12 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
                     "email": {"type": "string"},
                     "company_name": {"type": "string"},
                     "conversation_id": {"type": "string"},
+                    "origin": {"type": "string"},
+                    "landing_page": {"type": "string"},
+                    "referrer": {"type": "string"},
+                    "utm_source": {"type": "string"},
+                    "utm_medium": {"type": "string"},
+                    "utm_campaign": {"type": "string"},
                 },
                 "required": ["name", "source", "email", "company_name", "conversation_id"],
             }),
@@ -495,6 +501,25 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "crm_record_handover",
+            "Record a website chat handover as a CRM lead: create the card, set its fields and add the handover note. Retry with the same conversation_id and handover_id to finish a partial record.",
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "conversation_id": {"type": "string"},
+                    "handover_id": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "name": {"type": "string"},
+                    "email": {"type": "string"},
+                    "company_name": {"type": "string"},
+                    "subject": {"type": "string"},
+                    "summary": {"type": "string"},
+                },
+                "required": ["conversation_id"],
+            }),
+        ),
+        (
             "helpdesk_create_ticket",
             "Open a Helpdesk ticket as the service user. The same conversation_id returns the ticket that conversation already opened instead of a duplicate.",
             json!({
@@ -522,7 +547,7 @@ async fn the_registry_is_the_reference_contract_plus_the_extensions() {
     assert_eq!(
         tools.len(),
         expected.len(),
-        "the care-bus contract is the reference's 13 tools plus ebook_request, early_access_request, handover_request, the three conveyor capture tools and helpdesk_create_ticket"
+        "the care-bus contract is the reference's 13 tools plus ebook_request, early_access_request, handover_request, the four conveyor capture tools and helpdesk_create_ticket"
     );
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(
@@ -532,6 +557,7 @@ async fn the_registry_is_the_reference_contract_plus_the_extensions() {
             "crm_capture_lead",
             "crm_get_start_data",
             "crm_link_contact_company",
+            "crm_record_handover",
             "crm_verify_customer",
             "delivery_track_shipment",
             "early_access_request",

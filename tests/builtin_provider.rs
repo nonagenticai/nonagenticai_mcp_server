@@ -587,6 +587,13 @@ fn website_tools() -> BuiltinProvider {
     ));
     provider.register(BuiltinTool::new(
         "crm",
+        "record_handover",
+        "Synthetic website handover record",
+        empty_schema(),
+        text_handler("recorded"),
+    ));
+    provider.register(BuiltinTool::new(
+        "crm",
         "demo",
         "Synthetic non-website crm tool",
         empty_schema(),
@@ -633,6 +640,7 @@ async fn an_agent_licence_lists_and_calls_only_the_website_tools() {
             "crm_add_note",
             "crm_capture_lead",
             "crm_link_contact_company",
+            "crm_record_handover",
             "ebook_request",
             "helpdesk_create_ticket"
         ],
@@ -655,6 +663,10 @@ async fn an_agent_licence_lists_and_calls_only_the_website_tools() {
     .await;
     assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
     assert_eq!(reply["result"]["content"][0]["text"], json!("linked"));
+
+    let (_, _, reply) = mcp_post(&app, None, tools_call("crm_record_handover", json!({}))).await;
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    assert_eq!(reply["result"]["content"][0]["text"], json!("recorded"));
 
     let (_, _, reply) = mcp_post(&app, None, tools_call("helpdesk_create_ticket", json!({}))).await;
     assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
@@ -688,6 +700,7 @@ async fn the_care_bus_licence_still_sees_the_whole_crm_namespace() {
             "crm_capture_lead",
             "crm_demo",
             "crm_link_contact_company",
+            "crm_record_handover",
             "ebook_request",
             "helpdesk_create_ticket"
         ],
