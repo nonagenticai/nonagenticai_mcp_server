@@ -467,6 +467,8 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
                     "utm_source": {"type": "string"},
                     "utm_medium": {"type": "string"},
                     "utm_campaign": {"type": "string"},
+                    "utm_term": {"type": "string"},
+                    "utm_content": {"type": "string"},
                 },
                 "required": ["name", "source", "email", "company_name", "conversation_id"],
             }),
@@ -515,6 +517,14 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
                     "company_name": {"type": "string"},
                     "subject": {"type": "string"},
                     "summary": {"type": "string"},
+                    "origin": {"type": "string"},
+                    "landing_page": {"type": "string"},
+                    "referrer": {"type": "string"},
+                    "utm_source": {"type": "string"},
+                    "utm_medium": {"type": "string"},
+                    "utm_campaign": {"type": "string"},
+                    "utm_term": {"type": "string"},
+                    "utm_content": {"type": "string"},
                 },
                 "required": ["conversation_id"],
             }),
@@ -611,6 +621,42 @@ async fn the_registry_is_the_reference_contract_plus_the_extensions() {
             })
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn both_crm_schemas_accept_the_eight_website_attribution_fields() {
+    let mut provider = BuiltinProvider::new();
+    carebus::register(&mut provider);
+
+    let tools = provider.list(&executor());
+    for name in ["crm_capture_lead", "crm_record_handover"] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("{name} is registered"));
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert_eq!(
+            schema["additionalProperties"],
+            json!(false),
+            "{name} rejects unknown properties"
+        );
+        for field in [
+            "origin",
+            "landing_page",
+            "referrer",
+            "utm_source",
+            "utm_medium",
+            "utm_campaign",
+            "utm_term",
+            "utm_content",
+        ] {
+            assert_eq!(
+                schema["properties"][field],
+                json!({"type": "string"}),
+                "{name} accepts {field}"
+            );
+        }
+    }
 }
 
 // ── the MCP result envelope ─────────────────────────────────────────────────────────────

@@ -10,9 +10,11 @@
 //! gets its own key: the create under the conversation key, each field value under
 //! `<conversation>:<field>`, each link under `<conversation>:contact|company`. A handover
 //! scopes every write under `<conversation>:handover:<handover_id or latest>` with its own
-//! suffix (`:source`, `:email`, `:company_name`, `:conversation`, `:comment`). Reusing one key
-//! across two calls of the same action would replay the first write instead of making the
-//! second — the bug this comment exists to prevent.
+//! suffix (`:source`, `:email`, `:company_name`, `:conversation`, the attribution fields
+//! `:origin`, `:landing_page`, `:referrer`, `:utm_source`, `:utm_medium`, `:utm_campaign`,
+//! `:utm_term`, `:utm_content`, and `:comment`). Reusing one key across two calls of the same
+//! action would replay the first write instead of making the second — the bug this comment
+//! exists to prevent.
 //!
 //! The board, field ids and bearer are tenant configuration: the deployment's global
 //! `CONVEYOR_CRM_*` / `CONVEYOR_TOKEN` environment, or a per-caller route from
@@ -62,6 +64,8 @@ pub struct BoardConfig {
     pub utm_source_field: Option<String>,
     pub utm_medium_field: Option<String>,
     pub utm_campaign_field: Option<String>,
+    pub utm_term_field: Option<String>,
+    pub utm_content_field: Option<String>,
     /// The card type of the contact card created and linked for the lead, when configured.
     pub contact_card_type: Option<String>,
     /// The card type of the company card created and linked for the lead, when configured.
@@ -109,6 +113,10 @@ struct TenantRouteConfig {
     utm_medium_field: Option<String>,
     #[serde(default)]
     utm_campaign_field: Option<String>,
+    #[serde(default)]
+    utm_term_field: Option<String>,
+    #[serde(default)]
+    utm_content_field: Option<String>,
     #[serde(default)]
     contact_card_type: Option<String>,
     #[serde(default)]
@@ -219,6 +227,16 @@ impl CaptureRoutes {
                             &tenant,
                             "utm_campaign_field",
                             route.utm_campaign_field,
+                        )?,
+                        utm_term_field: optional_non_empty(
+                            &tenant,
+                            "utm_term_field",
+                            route.utm_term_field,
+                        )?,
+                        utm_content_field: optional_non_empty(
+                            &tenant,
+                            "utm_content_field",
+                            route.utm_content_field,
                         )?,
                         contact_card_type: optional_non_empty(
                             &tenant,
@@ -362,6 +380,8 @@ pub fn board_config_from_lookup(
         utm_source_field: None,
         utm_medium_field: None,
         utm_campaign_field: None,
+        utm_term_field: None,
+        utm_content_field: None,
         contact_card_type: None,
         company_card_type: None,
     })
@@ -419,7 +439,7 @@ pub(crate) fn conversation_key(conversation_id: &str) -> String {
     }
 }
 
-/// A capture request's fields, as the tool received them. The six website attribution values
+/// A capture request's fields, as the tool received them. The eight website attribution values
 /// are optional: absent or blank means the lead carries no such fact.
 pub struct Capture {
     pub name: String,
@@ -432,6 +452,8 @@ pub struct Capture {
     pub utm_source: Option<String>,
     pub utm_medium: Option<String>,
     pub utm_campaign: Option<String>,
+    pub utm_term: Option<String>,
+    pub utm_content: Option<String>,
 }
 
 /// Create a linked `crm_contact` or `crm_company` card on the same board and lane.
@@ -692,6 +714,47 @@ pub async fn capture_lead(
             _ => None,
         }
     };
+    let utm_term = async {
+        match (board.utm_term_field.as_deref(), capture.utm_term.as_deref()) {
+            (Some(field), Some(value)) if !value.trim().is_empty() => Some(
+                invoke(
+                    service,
+                    "custom_fields.set_value",
+                    json!({
+                        "card_id": id,
+                        "custom_field_id": field,
+                        "content": value.trim(),
+                    }),
+                    &format!("{key}:utm_term"),
+                )
+                .await
+                .map(|_| ()),
+            ),
+            _ => None,
+        }
+    };
+    let utm_content = async {
+        match (
+            board.utm_content_field.as_deref(),
+            capture.utm_content.as_deref(),
+        ) {
+            (Some(field), Some(value)) if !value.trim().is_empty() => Some(
+                invoke(
+                    service,
+                    "custom_fields.set_value",
+                    json!({
+                        "card_id": id,
+                        "custom_field_id": field,
+                        "content": value.trim(),
+                    }),
+                    &format!("{key}:utm_content"),
+                )
+                .await
+                .map(|_| ()),
+            ),
+            _ => None,
+        }
+    };
     let contact = async {
         match board.contact_card_type.as_deref() {
             None => None,
@@ -733,6 +796,8 @@ pub async fn capture_lead(
         utm_source,
         utm_medium,
         utm_campaign,
+        utm_term,
+        utm_content,
         contact,
         company_card,
     ) = tokio::join!(
@@ -746,6 +811,8 @@ pub async fn capture_lead(
         utm_source,
         utm_medium,
         utm_campaign,
+        utm_term,
+        utm_content,
         contact,
         company_card
     );
@@ -764,6 +831,8 @@ pub async fn capture_lead(
         utm_source.unwrap_or(Ok(())),
         utm_medium.unwrap_or(Ok(())),
         utm_campaign.unwrap_or(Ok(())),
+        utm_term.unwrap_or(Ok(())),
+        utm_content.unwrap_or(Ok(())),
     ] {
         if let Err(error) = result {
             failure.get_or_insert(error);
@@ -908,6 +977,14 @@ pub struct Handover {
     pub company_name: Option<String>,
     pub subject: Option<String>,
     pub summary: Option<String>,
+    pub origin: Option<String>,
+    pub landing_page: Option<String>,
+    pub referrer: Option<String>,
+    pub utm_source: Option<String>,
+    pub utm_medium: Option<String>,
+    pub utm_campaign: Option<String>,
+    pub utm_term: Option<String>,
+    pub utm_content: Option<String>,
 }
 
 /// The handover's key suffix: the trimmed `handover_id`, else `latest`. A leading `handover:`
@@ -943,6 +1020,14 @@ impl Handover {
             company_name: trim_optional(self.company_name.as_deref()),
             subject: trim_optional(self.subject.as_deref()),
             summary: trim_optional(self.summary.as_deref()),
+            origin: trim_optional(self.origin.as_deref()),
+            landing_page: trim_optional(self.landing_page.as_deref()),
+            referrer: trim_optional(self.referrer.as_deref()),
+            utm_source: trim_optional(self.utm_source.as_deref()),
+            utm_medium: trim_optional(self.utm_medium.as_deref()),
+            utm_campaign: trim_optional(self.utm_campaign.as_deref()),
+            utm_term: trim_optional(self.utm_term.as_deref()),
+            utm_content: trim_optional(self.utm_content.as_deref()),
         }
     }
 }
@@ -1056,6 +1141,34 @@ pub async fn record_handover_retrying(
     Err(last.unwrap_or_else(|| "[retryable] handover record failed".to_owned()))
 }
 
+/// Write one configured, non-empty attribution field on a card, or `None` when the route has no
+/// field for it or the handover carries no value.
+async fn set_attribution_field(
+    service: &ServiceClient,
+    card_id: &str,
+    field: Option<&str>,
+    value: Option<&str>,
+    key: String,
+) -> Option<Result<(), String>> {
+    match (field, value) {
+        (Some(field), Some(value)) if !value.trim().is_empty() => Some(
+            invoke(
+                service,
+                "custom_fields.set_value",
+                json!({
+                    "card_id": card_id,
+                    "custom_field_id": field,
+                    "content": value.trim(),
+                }),
+                &key,
+            )
+            .await
+            .map(|_| ()),
+        ),
+        _ => None,
+    }
+}
+
 /// Record a website chat handover as a `crm_lead` card with its fields and handover note.
 ///
 /// The card is created first; its field values and comment then run concurrently, each under
@@ -1159,6 +1272,64 @@ pub async fn record_handover(
             ),
         }
     };
+    let origin = set_attribution_field(
+        service,
+        &id,
+        board.origin_field.as_deref(),
+        handover.origin.as_deref(),
+        format!("{base}:origin"),
+    );
+    let landing_page = set_attribution_field(
+        service,
+        &id,
+        board.landing_page_field.as_deref(),
+        handover.landing_page.as_deref(),
+        format!("{base}:landing_page"),
+    );
+    let referrer = set_attribution_field(
+        service,
+        &id,
+        board.referrer_field.as_deref(),
+        handover.referrer.as_deref(),
+        format!("{base}:referrer"),
+    );
+    let utm_source = set_attribution_field(
+        service,
+        &id,
+        board.utm_source_field.as_deref(),
+        handover.utm_source.as_deref(),
+        format!("{base}:utm_source"),
+    );
+    let utm_medium = set_attribution_field(
+        service,
+        &id,
+        board.utm_medium_field.as_deref(),
+        handover.utm_medium.as_deref(),
+        format!("{base}:utm_medium"),
+    );
+    let utm_campaign = set_attribution_field(
+        service,
+        &id,
+        board.utm_campaign_field.as_deref(),
+        handover.utm_campaign.as_deref(),
+        format!("{base}:utm_campaign"),
+    );
+    let utm_term = set_attribution_field(
+        service,
+        &id,
+        board.utm_term_field.as_deref(),
+        handover.utm_term.as_deref(),
+        format!("{base}:utm_term"),
+    );
+    let utm_content = set_attribution_field(
+        service,
+        &id,
+        board.utm_content_field.as_deref(),
+        handover.utm_content.as_deref(),
+        format!("{base}:utm_content"),
+    );
+    // Each optional write is a future created before the join, so the attribution fields run
+    // concurrently with the other writes, exactly like `capture_lead`.
     let comment = async {
         match handover_comment_body(handover) {
             None => None,
@@ -1174,14 +1345,53 @@ pub async fn record_handover(
             ),
         }
     };
-    let (source, email, company, conversation, comment) =
-        tokio::join!(source, email, company, conversation, comment);
+    let (
+        source,
+        email,
+        company,
+        conversation,
+        origin,
+        landing_page,
+        referrer,
+        utm_source,
+        utm_medium,
+        utm_campaign,
+        utm_term,
+        utm_content,
+        comment,
+    ) = tokio::join!(
+        source,
+        email,
+        company,
+        conversation,
+        origin,
+        landing_page,
+        referrer,
+        utm_source,
+        utm_medium,
+        utm_campaign,
+        utm_term,
+        utm_content,
+        comment
+    );
 
     let mut failure: Option<String> = None;
     if let Err(error) = source.map(|_| ()) {
         failure.get_or_insert(error);
     }
-    for result in [email, company, conversation] {
+    for result in [
+        email,
+        company,
+        conversation,
+        origin,
+        landing_page,
+        referrer,
+        utm_source,
+        utm_medium,
+        utm_campaign,
+        utm_term,
+        utm_content,
+    ] {
         if let Some(Err(error)) = result {
             failure.get_or_insert(error);
         }
@@ -1237,6 +1447,8 @@ pub fn register(provider: &mut BuiltinProvider, routes: Arc<CaptureRoutes>) {
                     utm_source: optional_text(&arguments, "utm_source")?,
                     utm_medium: optional_text(&arguments, "utm_medium")?,
                     utm_campaign: optional_text(&arguments, "utm_campaign")?,
+                    utm_term: optional_text(&arguments, "utm_term")?,
+                    utm_content: optional_text(&arguments, "utm_content")?,
                 };
                 let conversation_id = text(&arguments, "conversation_id")?;
                 let target =
@@ -1314,6 +1526,14 @@ pub fn register(provider: &mut BuiltinProvider, routes: Arc<CaptureRoutes>) {
                     company_name: optional_text(&arguments, "company_name")?,
                     subject: optional_text(&arguments, "subject")?,
                     summary: optional_text(&arguments, "summary")?,
+                    origin: optional_text(&arguments, "origin")?,
+                    landing_page: optional_text(&arguments, "landing_page")?,
+                    referrer: optional_text(&arguments, "referrer")?,
+                    utm_source: optional_text(&arguments, "utm_source")?,
+                    utm_medium: optional_text(&arguments, "utm_medium")?,
+                    utm_campaign: optional_text(&arguments, "utm_campaign")?,
+                    utm_term: optional_text(&arguments, "utm_term")?,
+                    utm_content: optional_text(&arguments, "utm_content")?,
                 };
                 let target = routes
                     .resolve_mapped(caller.tenant_id.as_deref(), &|key| std::env::var(key).ok())?;
@@ -1368,6 +1588,8 @@ fn capture_schema() -> serde_json::Map<String, Value> {
             "utm_source": {"type": "string"},
             "utm_medium": {"type": "string"},
             "utm_campaign": {"type": "string"},
+            "utm_term": {"type": "string"},
+            "utm_content": {"type": "string"},
         },
         "required": ["name", "source", "email", "company_name", "conversation_id"],
     }))
@@ -1413,6 +1635,14 @@ fn handover_schema() -> serde_json::Map<String, Value> {
             "company_name": {"type": "string"},
             "subject": {"type": "string"},
             "summary": {"type": "string"},
+            "origin": {"type": "string"},
+            "landing_page": {"type": "string"},
+            "referrer": {"type": "string"},
+            "utm_source": {"type": "string"},
+            "utm_medium": {"type": "string"},
+            "utm_campaign": {"type": "string"},
+            "utm_term": {"type": "string"},
+            "utm_content": {"type": "string"},
         },
         "required": ["conversation_id"],
     }))
