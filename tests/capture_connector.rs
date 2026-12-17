@@ -592,6 +592,8 @@ fn a_capture() -> Capture {
         utm_source: None,
         utm_medium: None,
         utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     }
 }
 
