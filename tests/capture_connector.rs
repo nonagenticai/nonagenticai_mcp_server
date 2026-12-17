@@ -140,6 +140,8 @@ fn board() -> BoardConfig {
         utm_source_field: None,
         utm_medium_field: None,
         utm_campaign_field: None,
+        utm_term_field: None,
+        utm_content_field: None,
         contact_card_type: None,
         company_card_type: None,
     }
@@ -191,6 +193,8 @@ async fn a_captured_lead_creates_the_card_and_sets_three_fields() {
         utm_source: None,
         utm_medium: None,
         utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     };
     let answer = capture::capture_lead(&conveyor(&base), &board(), &capture, "conv-1")
         .await
@@ -338,6 +342,8 @@ async fn a_repeated_capture_sends_the_same_key_and_card() {
         utm_source: None,
         utm_medium: None,
         utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     };
     let client = conveyor(&base);
     let first = capture::capture_lead(&client, &board(), &capture, "conv-3")
@@ -463,6 +469,8 @@ async fn a_prefixed_conversation_id_is_not_prefixed_twice() {
         utm_source: None,
         utm_medium: None,
         utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     };
     capture::capture_lead(&conveyor(&base), &board(), &capture, "carebus:conv-5")
         .await
@@ -828,6 +836,8 @@ fn full_route_env(base: &str, with_tenant_token: bool) -> impl Fn(&str) -> Optio
                     "utm_source_field": "tenant-utm-source",
                     "utm_medium_field": "tenant-utm-medium",
                     "utm_campaign_field": "tenant-utm-campaign",
+                    "utm_term_field": "tenant-utm-term",
+                    "utm_content_field": "tenant-utm-content",
                     "contact_card_type": "crm_contact",
                     "company_card_type": "crm_company",
                     "token_env": "TENANT_CAPTURE_TOKEN",
@@ -1236,6 +1246,14 @@ fn a_handover() -> Handover {
         company_name: Some("Analytical Engines".to_owned()),
         subject: Some("Invoice copy".to_owned()),
         summary: Some("Asked for a copy of invoice 42".to_owned()),
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     }
 }
 
@@ -1379,6 +1397,14 @@ async fn an_anonymous_handover_records_only_the_source_field_and_no_comment() {
         company_name: None,
         subject: None,
         summary: None,
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     };
     let answer = capture::record_handover(&conveyor(&base), &board(), &handover)
         .await
@@ -1441,6 +1467,14 @@ async fn a_wire_party_id_is_not_written_as_the_visitor_name() {
         company_name: None,
         subject: Some("Please connect me to a human".to_owned()),
         summary: None,
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     };
     capture::record_handover(&conveyor(&base), &board(), &handover)
         .await
@@ -1496,6 +1530,14 @@ async fn handover_keys_fall_back_to_latest_and_never_double_prefix() {
         company_name: None,
         subject: Some("Callback".to_owned()),
         summary: None,
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     };
     capture::record_handover(&client, &board(), &absent)
         .await
@@ -1509,6 +1551,14 @@ async fn handover_keys_fall_back_to_latest_and_never_double_prefix() {
         company_name: None,
         subject: None,
         summary: None,
+        origin: None,
+        landing_page: None,
+        referrer: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
     };
     capture::record_handover(&client, &board(), &prefixed)
         .await
@@ -1671,6 +1721,8 @@ fn attributed_capture() -> Capture {
         utm_source: Some("newsletter".to_owned()),
         utm_medium: Some("email".to_owned()),
         utm_campaign: Some("spring".to_owned()),
+        utm_term: Some("crm".to_owned()),
+        utm_content: Some("hero-cta".to_owned()),
     }
 }
 
@@ -1682,6 +1734,8 @@ fn attributed_board() -> BoardConfig {
         utm_source_field: Some("field-utm-source".to_owned()),
         utm_medium_field: Some("field-utm-medium".to_owned()),
         utm_campaign_field: Some("field-utm-campaign".to_owned()),
+        utm_term_field: Some("field-utm-term".to_owned()),
+        utm_content_field: Some("field-utm-content".to_owned()),
         ..board()
     }
 }
@@ -1709,8 +1763,8 @@ async fn a_mapped_route_records_website_attribution_fields_with_distinct_keys() 
     let requests = server.requests.lock().expect("an unpoisoned stub").clone();
     assert_eq!(
         requests.len(),
-        15,
-        "base lead record plus six attribution fields"
+        17,
+        "base lead record plus eight attribution fields"
     );
     for (wanted, field, value) in [
         ("carebus:conv-a1:origin", "tenant-origin", "website"),
@@ -1730,6 +1784,12 @@ async fn a_mapped_route_records_website_attribution_fields_with_distinct_keys() 
             "carebus:conv-a1:utm_campaign",
             "tenant-utm-campaign",
             "spring",
+        ),
+        ("carebus:conv-a1:utm_term", "tenant-utm-term", "crm"),
+        (
+            "carebus:conv-a1:utm_content",
+            "tenant-utm-content",
+            "hero-cta",
         ),
     ] {
         let request = by_key(&requests, wanted);
@@ -1760,6 +1820,8 @@ async fn absent_or_blank_attribution_writes_nothing() {
         utm_source: Some(String::new()),
         utm_medium: None,
         utm_campaign: None,
+        utm_term: Some("   ".to_owned()),
+        utm_content: None,
     };
     capture::capture_lead(&target.service, &target.board, &capture, "conv-a2")
         .await
@@ -1777,6 +1839,8 @@ async fn absent_or_blank_attribution_writes_nothing() {
         "utm_source",
         "utm_medium",
         "utm_campaign",
+        "utm_term",
+        "utm_content",
     ] {
         let wanted = format!("carebus:conv-a2:{suffix}");
         assert!(
@@ -1806,6 +1870,8 @@ async fn attribution_is_a_no_op_when_the_route_configures_no_field() {
         "utm_source",
         "utm_medium",
         "utm_campaign",
+        "utm_term",
+        "utm_content",
     ] {
         let wanted = format!("carebus:conv-a3:{suffix}");
         assert!(
@@ -1840,8 +1906,8 @@ async fn a_partial_attribution_failure_retries_under_the_same_keys() {
     }
     assert_eq!(
         grouped.len(),
-        10,
-        "create, three required fields and six attribution fields"
+        12,
+        "create, three required fields and eight attribution fields"
     );
     for (wanted, rows) in &grouped {
         let actions: Vec<String> = rows.iter().map(|request| action(request)).collect();
@@ -1865,6 +1931,196 @@ async fn a_partial_attribution_failure_retries_under_the_same_keys() {
     );
 }
 
+// ── website attribution on the handover ──────────────────────────────────────────────────
+
+fn attributed_handover_board() -> BoardConfig {
+    BoardConfig {
+        origin_field: Some("field-origin".to_owned()),
+        landing_page_field: Some("field-landing".to_owned()),
+        referrer_field: Some("field-referrer".to_owned()),
+        utm_source_field: Some("field-utm-source".to_owned()),
+        utm_medium_field: Some("field-utm-medium".to_owned()),
+        utm_campaign_field: Some("field-utm-campaign".to_owned()),
+        utm_term_field: Some("field-utm-term".to_owned()),
+        utm_content_field: Some("field-utm-content".to_owned()),
+        ..board()
+    }
+}
+
+fn an_attributed_handover() -> Handover {
+    Handover {
+        conversation_id: "conv-ha1".to_owned(),
+        handover_id: Some("h-a1".to_owned()),
+        reason: None,
+        name: Some("Ada".to_owned()),
+        email: None,
+        company_name: None,
+        subject: None,
+        summary: None,
+        origin: Some("  website  ".to_owned()),
+        landing_page: Some("/pricing".to_owned()),
+        referrer: Some("https://search.example/".to_owned()),
+        utm_source: Some("newsletter".to_owned()),
+        utm_medium: Some("email".to_owned()),
+        utm_campaign: Some("spring".to_owned()),
+        utm_term: Some("crm".to_owned()),
+        utm_content: Some("hero-cta".to_owned()),
+    }
+}
+
+/// @verify=HANDOVER-ATTRIBUTION.1
+#[tokio::test]
+async fn a_recorded_handover_writes_configured_attribution_fields_with_distinct_keys() {
+    let (base, server) = handover_server(None).await;
+    capture::record_handover(
+        &conveyor(&base),
+        &attributed_handover_board(),
+        &an_attributed_handover(),
+    )
+    .await
+    .expect("the attributed handover");
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(
+        requests.len(),
+        10,
+        "create, source and eight attribution fields"
+    );
+    for (suffix, field, value) in [
+        ("origin", "field-origin", "website"),
+        ("landing_page", "field-landing", "/pricing"),
+        ("referrer", "field-referrer", "https://search.example/"),
+        ("utm_source", "field-utm-source", "newsletter"),
+        ("utm_medium", "field-utm-medium", "email"),
+        ("utm_campaign", "field-utm-campaign", "spring"),
+        ("utm_term", "field-utm-term", "crm"),
+        ("utm_content", "field-utm-content", "hero-cta"),
+    ] {
+        let wanted = format!("carebus:conv-ha1:handover:h-a1:{suffix}");
+        let request = by_key(&requests, &wanted);
+        assert_eq!(action(request), "custom_fields.set_value");
+        assert_eq!(
+            body_json(request)["input"]["card_id"],
+            json!("handover-card-1")
+        );
+        assert_eq!(body_json(request)["input"]["custom_field_id"], json!(field));
+        assert_eq!(body_json(request)["input"]["content"], json!(value));
+    }
+}
+
+/// @verify=HANDOVER-ATTRIBUTION.2
+#[tokio::test]
+async fn a_handover_skips_unconfigured_attribution_fields() {
+    let (base, server) = handover_server(None).await;
+    let board = BoardConfig {
+        origin_field: Some("field-origin".to_owned()),
+        utm_term_field: Some("field-utm-term".to_owned()),
+        ..board()
+    };
+    capture::record_handover(&conveyor(&base), &board, &an_attributed_handover())
+        .await
+        .expect("the attributed handover");
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(
+        requests.len(),
+        4,
+        "create, source and two configured fields"
+    );
+    let written: Vec<String> = requests
+        .iter()
+        .filter(|request| action(request) == "custom_fields.set_value")
+        .map(|request| body_json(request)["input"]["custom_field_id"].to_string())
+        .collect();
+    assert!(written.contains(&json!("field-origin").to_string()));
+    assert!(written.contains(&json!("field-utm-term").to_string()));
+    for suffix in [
+        "landing_page",
+        "referrer",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_content",
+    ] {
+        let wanted = format!("carebus:conv-ha1:handover:h-a1:{suffix}");
+        assert!(
+            requests.iter().all(|request| key(request) != wanted),
+            "unexpected attribution write {wanted}"
+        );
+    }
+}
+
+/// @verify=HANDOVER-ATTRIBUTION.3
+#[tokio::test]
+async fn blank_handover_attribution_writes_nothing() {
+    let (base, server) = handover_server(None).await;
+    let mut handover = an_attributed_handover();
+    handover.origin = Some("   ".to_owned());
+    handover.landing_page = Some(String::new());
+    handover.referrer = None;
+    handover.utm_source = Some(" ".to_owned());
+    handover.utm_medium = None;
+    handover.utm_campaign = None;
+    handover.utm_term = Some(String::new());
+    handover.utm_content = None;
+    capture::record_handover(&conveyor(&base), &attributed_handover_board(), &handover)
+        .await
+        .expect("the handover");
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    assert_eq!(
+        requests.len(),
+        2,
+        "create plus the source field only when attribution is blank"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !key(request).contains(":utm_")
+                && !key(request).contains(":origin")
+                && !key(request).contains(":landing_page")
+                && !key(request).contains(":referrer"))
+    );
+}
+
+/// @verify=HANDOVER-ATTRIBUTION.4
+#[tokio::test]
+async fn a_partial_handover_attribution_failure_retries_under_the_same_key() {
+    let (base, server) = handover_server(Some(":utm_term")).await;
+    let client = conveyor(&base);
+    let handover = an_attributed_handover();
+    let error = capture::record_handover(&client, &attributed_handover_board(), &handover)
+        .await
+        .expect_err("the utm_term write fails once");
+    assert!(error.starts_with("[retryable]"), "{error}");
+    assert!(error.contains("handover-card-1"), "{error}");
+    assert!(
+        error.contains("retry with the same conversation_id"),
+        "{error}"
+    );
+
+    let answer = capture::record_handover(&client, &attributed_handover_board(), &handover)
+        .await
+        .expect("the retry completes the handover");
+    assert_eq!(answer["card_id"], json!("handover-card-1"));
+
+    let requests = server.requests.lock().expect("an unpoisoned stub").clone();
+    let mut grouped: HashMap<String, Vec<&Recorded>> = HashMap::new();
+    for request in &requests {
+        grouped.entry(key(request)).or_default().push(request);
+    }
+    assert_eq!(
+        grouped.len(),
+        10,
+        "one key per logical write across both attempts"
+    );
+    assert_eq!(
+        grouped["carebus:conv-ha1:handover:h-a1:utm_term"].len(),
+        2,
+        "the failed attribution write and its replay share one key"
+    );
+}
+
 #[test]
 fn a_blank_attribution_route_field_is_refused() {
     let mut route = json!({
@@ -1879,6 +2135,8 @@ fn a_blank_attribution_route_field_is_refused() {
         "utm_source_field",
         "utm_medium_field",
         "utm_campaign_field",
+        "utm_term_field",
+        "utm_content_field",
     ] {
         route[field] = json!(" ");
         let config = json!({ ROUTED_TENANT: route.clone() }).to_string();
