@@ -302,18 +302,19 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "early_access_request",
-            "Ask for early access to a product: an explicit \"yes\" or \"true\" files the request with the early-access service; anything else only proposes it and sends nothing.\n\nemail: the caller's own address, which the request is bound to; never invent one.\nproduct: the product's slug, exactly as the site names it.\nconfirm: \"yes\" or \"true\" files the request; anything else only proposes it.\nip: the visitor's address when the caller has it; the early-access service records it.",
+            "Ask for early access to a product: an explicit \"yes\" or \"true\" files the request with the early-access service; anything else only proposes it and sends nothing.\n\nname: the visitor's name as they gave it; never invent one.\nemail: the caller's own address, which the request is bound to; never invent one.\nproduct: the product's slug, exactly as the site names it.\nconfirm: \"yes\" or \"true\" files the request; anything else only proposes it.\nip: the visitor's address when the caller has it; the early-access service records it.",
             json!({
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "name": {"type": "string"},
                     "email": {"type": "string"},
                     "product": {"type": "string"},
                     "confirm": {"type": "string"},
                     "ip": {"type": "string"},
                     "idempotency_key": {"type": "string"},
                 },
-                "required": ["email", "product", "confirm"],
+                "required": ["name", "email", "product", "confirm"],
             }),
         ),
         (
@@ -1923,6 +1924,7 @@ async fn early_access_file_with_posts_the_consent_and_the_bearer() {
     early_access::file_with(
         &base,
         "kc-token",
+        "Jane Doe",
         "caller@example.test",
         "widget",
         "req-0001",
@@ -1945,6 +1947,7 @@ async fn early_access_file_with_posts_the_consent_and_the_bearer() {
     assert_eq!(
         json_body(&request),
         json!({
+            "name": "Jane Doe",
             "email": "caller@example.test",
             "product": "widget",
             "consent": true,
@@ -1961,6 +1964,7 @@ async fn early_access_file_with_maps_a_client_error_to_permanent() {
     let error = early_access::file_with(
         &base,
         "kc-token",
+        "Jane Doe",
         "caller@example.test",
         "widget",
         "req-0002",
