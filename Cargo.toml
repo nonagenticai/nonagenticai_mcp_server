@@ -42,7 +42,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 # run fails preflight. The canonical hashes sort explicitly (`execution::canonical_json`).
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 # Binding expiry is a timezone-aware RFC 3339 instant (`BindingSpec.expires_at`).
-chrono = { version = "=0.4.45", features = ["serde"] }
+chrono = { version = "=0.4.46", features = ["serde"] }
 # The licence authority is an HTTP boundary: authentication introspects the caller's opaque
 # licence (`POST /license/introspect`), exactly as the reference service does.
 reqwest = { version = "0.13.5", default-features = false, features = [
