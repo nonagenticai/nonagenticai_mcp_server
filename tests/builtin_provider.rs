@@ -600,6 +600,13 @@ fn website_tools() -> BuiltinProvider {
         text_handler("ok"),
     ));
     provider.register(BuiltinTool::new(
+        "early_access",
+        "request",
+        "Synthetic website early-access request",
+        empty_schema(),
+        text_handler("requested"),
+    ));
+    provider.register(BuiltinTool::new(
         "ebook",
         "request",
         "Synthetic website ebook request",
@@ -641,6 +648,7 @@ async fn an_agent_licence_lists_and_calls_only_the_website_tools() {
             "crm_capture_lead",
             "crm_link_contact_company",
             "crm_record_handover",
+            "early_access_request",
             "ebook_request",
             "helpdesk_create_ticket"
         ],
@@ -701,6 +709,7 @@ async fn the_care_bus_licence_still_sees_the_whole_crm_namespace() {
             "crm_demo",
             "crm_link_contact_company",
             "crm_record_handover",
+            "early_access_request",
             "ebook_request",
             "helpdesk_create_ticket"
         ],
