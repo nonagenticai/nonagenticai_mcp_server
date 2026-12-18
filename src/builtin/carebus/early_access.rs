@@ -19,6 +19,7 @@ use super::{schema, success, text_argument};
 
 /// The request tool's description, read by the model.
 const REQUEST_DESCRIPTION: &str = "Ask for early access to a product: an explicit \"yes\" or \"true\" files the request with the early-access service; anything else only proposes it and sends nothing.\n\n\
+name: the visitor's name as they gave it; never invent one.\n\
 email: the caller's own address, which the request is bound to; never invent one.\n\
 product: the product's slug, exactly as the site names it.\n\
 confirm: \"yes\" or \"true\" files the request; anything else only proposes it.\n\
@@ -71,6 +72,7 @@ fn request_url() -> Result<String, String> {
 pub async fn file_with(
     url: &str,
     token: &str,
+    name: &str,
     email: &str,
     product: &str,
     request_id: &str,
@@ -85,6 +87,7 @@ pub async fn file_with(
         .post(url)
         .header("Authorization", format!("Bearer {token}"))
         .json(&json!({
+            "name": name,
             "email": email,
             "product": product,
             "consent": true,
@@ -118,10 +121,16 @@ pub async fn file_with(
 
 /// File one early-access request: `EARLY_ACCESS_URL` is the service's full request route, so the
 /// POST goes to that URL itself.
-async fn file(url: &str, email: &str, product: &str, ip: Option<&str>) -> Result<(), String> {
+async fn file(
+    url: &str,
+    name: &str,
+    email: &str,
+    product: &str,
+    ip: Option<&str>,
+) -> Result<(), String> {
     let token = early_access_token().await?;
     let request_id = uuid::Uuid::new_v4().to_string();
-    file_with(url, &token, email, product, &request_id, ip).await
+    file_with(url, &token, name, email, product, &request_id, ip).await
 }
 
 /// The early-access bearer and the instant it stops being reused: its expiry minus 30 s, so no
@@ -277,6 +286,7 @@ pub fn register(provider: &mut BuiltinProvider) {
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "name": {"type": "string"},
                 "email": {"type": "string"},
                 "product": {"type": "string"},
                 "confirm": {"type": "string"},
@@ -286,7 +296,7 @@ pub fn register(provider: &mut BuiltinProvider) {
                 // door has its own dedupe, so the key is not forwarded.
                 "idempotency_key": {"type": "string"},
             },
-            "required": ["email", "product", "confirm"],
+            "required": ["name", "email", "product", "confirm"],
         })),
         Arc::new(|_caller, arguments| {
             boxed(async move {
@@ -297,6 +307,10 @@ pub fn register(provider: &mut BuiltinProvider) {
                     return Err(
                         "[permanent] invalid email: expected an address with an @".to_owned()
                     );
+                }
+                let name = text_argument(&arguments, "name")?.trim().to_owned();
+                if name.is_empty() {
+                    return Err("[permanent] invalid name: expected the visitor's name".to_owned());
                 }
                 let product = text_argument(&arguments, "product")?.trim().to_owned();
                 if product.is_empty() {
@@ -329,11 +343,11 @@ pub fn register(provider: &mut BuiltinProvider) {
                         "product": product,
                         "email": email,
                         "summary": format!(
-                            "I can ask for early access to {product} for {email}."
+                            "I can ask for early access to {product} for {name} ({email})."
                         ),
                     }));
                 }
-                file(&request_url()?, &email, &product, ip.as_deref()).await?;
+                file(&request_url()?, &name, &email, &product, ip.as_deref()).await?;
                 success(json!({"status": "filed", "product": product, "email": email}))
             })
         }),
