@@ -302,7 +302,7 @@ fn contract() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "early_access_request",
-            "Ask for early access to a product: an explicit \"yes\" or \"true\" files the request with the early-access service; anything else only proposes it and sends nothing.\n\nemail: the caller's own address, which the request is bound to; never invent one.\nproduct: the product's slug, exactly as the site names it.\nconfirm: \"yes\" or \"true\" files the request; anything else only proposes it.\nip: the caller's address when care-bus has it; the early-access service records it.",
+            "Ask for early access to a product: an explicit \"yes\" or \"true\" files the request with the early-access service; anything else only proposes it and sends nothing.\n\nemail: the caller's own address, which the request is bound to; never invent one.\nproduct: the product's slug, exactly as the site names it.\nconfirm: \"yes\" or \"true\" files the request; anything else only proposes it.\nip: the visitor's address when the caller has it; the early-access service records it.",
             json!({
                 "type": "object",
                 "additionalProperties": false,
