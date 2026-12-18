@@ -22,7 +22,7 @@ const REQUEST_DESCRIPTION: &str = "Ask for early access to a product: an explici
 email: the caller's own address, which the request is bound to; never invent one.\n\
 product: the product's slug, exactly as the site names it.\n\
 confirm: \"yes\" or \"true\" files the request; anything else only proposes it.\n\
-ip: the caller's address when care-bus has it; the early-access service records it.";
+ip: the visitor's address when the caller has it; the early-access service records it.";
 
 /// One optional string argument: absent or null is `None`, anything else must be a string.
 fn optional_text(arguments: &Map<String, Value>, field: &str) -> Result<Option<String>, String> {
@@ -65,7 +65,7 @@ fn request_url() -> Result<String, String> {
 /// File one early-access request under an already-resolved route and bearer (`file` resolves both
 /// from the environment).
 ///
-/// The POST goes to `url` itself. `cf-connecting-ip` rides only when the caller supplies `ip`.
+/// The POST goes to `url` itself. `cf-connecting-ip` rides only when the caller supplies `ip` (the intake accepts the chat route without it).
 /// Any 2xx is a filed request; 429 and 5xx are retryable and every other 4xx is permanent. The
 /// response body is never read, so nothing can echo the email back.
 pub async fn file_with(
