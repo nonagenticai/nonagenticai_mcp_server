@@ -14,14 +14,22 @@ use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
+use http_body_util::BodyExt;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Map, Value, json};
+use sqlx::postgres::PgPoolOptions;
+use tower::ServiceExt;
 
+use mcp_server_rs::AppState;
+use mcp_server_rs::auth::{LicenceFacts, Principal, Rfc4122Uuid, SubjectKind};
 use mcp_server_rs::builtin::jeveration::{self, Client, Clients};
 use mcp_server_rs::builtin::scope::{BuiltinCaller, CallerKind, DENIED_MESSAGE};
 use mcp_server_rs::builtin::{BuiltinProvider, BuiltinTool, Handler, boxed};
+use mcp_server_rs::config::{ExecutionSettings, SourceSettings};
+use mcp_server_rs::mcp;
 
 // ── a loopback upstream that routes by (method, path) and records every request ─────────────
 
@@ -451,6 +459,11 @@ async fn dense_returns_three_image_blocks_and_strips_payloads_from_metadata() {
             "width": 384,
             "height": 288,
             "classes": ["sky", "road"],
+            "nested": {
+                "preview_b64": "TkVTVEVE",
+                "cuda": {"free": 2},
+                "labels": ["sky", {"inner_b64": "SU5ORVI=", "name": "road"}]
+            },
             "cuda": {"free": 1}
         }),
     );
@@ -488,7 +501,12 @@ async fn dense_returns_three_image_blocks_and_strips_payloads_from_metadata() {
         .expect("structured content");
     assert_eq!(
         structured,
-        json!({"width": 384, "height": 288, "classes": ["sky", "road"]})
+        json!({
+            "width": 384,
+            "height": 288,
+            "classes": ["sky", "road"],
+            "nested": {"labels": ["sky", {"name": "road"}]}
+        })
     );
     let text = result.content[3].as_text().expect("a metadata text block");
     assert_eq!(
@@ -496,7 +514,16 @@ async fn dense_returns_three_image_blocks_and_strips_payloads_from_metadata() {
         structured
     );
     let rendered = structured.to_string();
-    for payload in ["U0VH", "REVQVEg=", "Tk9STQ==", "cuda"] {
+    for payload in [
+        "U0VH",
+        "REVQVEg=",
+        "Tk9STQ==",
+        "TkVTVEVE",
+        "SU5ORVI=",
+        "preview_b64",
+        "inner_b64",
+        "cuda",
+    ] {
         assert!(!text.text.contains(payload), "{payload} leaked into text");
         assert!(
             !rendered.contains(payload),
@@ -535,6 +562,10 @@ async fn rate_limit_includes_retry_after_and_classifies_cooldown_without_retryin
     assert!(text.starts_with("[retryable] "), "{text}");
     assert!(text.contains("cooldown"), "{text}");
     assert!(text.contains("retry after 5s"), "{text}");
+    assert!(
+        !text.contains("cooldown active"),
+        "upstream body leaked: {text}"
+    );
     assert_eq!(stub.requests().len(), 1, "no automatic retry");
 }
 
@@ -566,6 +597,10 @@ async fn rate_limit_classifies_busy() {
     assert!(text.starts_with("[retryable] "), "{text}");
     assert!(text.contains("busy"), "{text}");
     assert!(text.contains("retry after 3s"), "{text}");
+    assert!(
+        !text.contains("request already in flight"),
+        "upstream body leaked: {text}"
+    );
 }
 
 #[tokio::test]
@@ -594,6 +629,10 @@ async fn service_unavailable_is_retryable() {
     assert!(text.starts_with("[retryable] "), "{text}");
     assert!(text.contains("unavailable"), "{text}");
     assert!(text.contains("503"), "{text}");
+    assert!(
+        !text.contains("model loading"),
+        "upstream body leaked: {text}"
+    );
 }
 
 #[tokio::test]
@@ -624,6 +663,10 @@ async fn bad_request_and_payload_too_large_are_permanent_invalid_input() {
     assert!(text.starts_with("[permanent] "), "{text}");
     assert!(text.contains("invalid input"), "{text}");
     assert!(text.contains("400"), "{text}");
+    assert!(
+        !text.contains("prompt is empty"),
+        "upstream body leaked: {text}"
+    );
 
     let large = provider
         .call(
@@ -636,6 +679,10 @@ async fn bad_request_and_payload_too_large_are_permanent_invalid_input() {
     assert!(text.starts_with("[permanent] "), "{text}");
     assert!(text.contains("invalid input"), "{text}");
     assert!(text.contains("413"), "{text}");
+    assert!(
+        !text.contains("body too large"),
+        "upstream body leaked: {text}"
+    );
 }
 
 #[tokio::test]
@@ -882,6 +929,122 @@ async fn an_oversized_request_body_is_a_permanent_invalid_input_error() {
     assert!(text.contains("invalid input"), "{text}");
     assert!(text.contains("byte limit"), "{text}");
     assert!(stub.requests().is_empty());
+}
+
+// ── the real HTTP transport ─────────────────────────────────────────────────────────────────
+
+async fn inject(State(principal): State<Principal>, mut request: Request, next: Next) -> Response {
+    request.extensions_mut().insert(principal);
+    next.run(request).await
+}
+
+fn app_state() -> AppState {
+    let pool = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
+        .expect("lazy pool");
+    AppState {
+        pool,
+        execution_enabled: false,
+        license_app_key: None,
+        approved_runner_images: Vec::new(),
+        platform_tenant_id: Rfc4122Uuid::parse("01900000-0000-7000-8000-00000000f001")
+            .expect("platform tenant"),
+        catalog_page_size: 10,
+        platform: None,
+        sources: SourceSettings::default(),
+        execution: ExecutionSettings::default(),
+    }
+}
+
+fn jeveration_principal() -> Principal {
+    Principal {
+        tenant_id: Rfc4122Uuid::parse("10000000-0000-7000-8000-000000000001")
+            .expect("tenant identity"),
+        license_id: Rfc4122Uuid::parse("30000000-0000-4000-8000-000000000001")
+            .expect("licence identity"),
+        subject: "svc:t:jeveration".to_owned(),
+        binding_id: None,
+        binding_revision: None,
+        management: false,
+        platform: false,
+        licence: Some(LicenceFacts {
+            app: "jeveration".to_owned(),
+            subject_kind: Some(SubjectKind::Tenant),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_request_over_four_mib_reaches_the_tool_through_the_http_transport() {
+    let (base, stub) = local_server().await;
+    stub.json(
+        "POST",
+        "/v1/image-to-image",
+        StatusCode::OK,
+        json!({
+            "image_b64": "AAAA",
+            "width": 512,
+            "height": 512,
+            "task": "anime",
+            "seed": 1,
+            "elapsed_ms": 1.0
+        }),
+    );
+    let provider = provider_for(&base);
+    let state = app_state();
+    let app = Router::new()
+        .route_service("/mcp", mcp::service_with_builtin(&state, Some(provider)))
+        .layer(from_fn_with_state(jeveration_principal(), inject));
+
+    let image_b64 = "A".repeat(5_000_000);
+    let message = json!({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+            "name": "jeveration_image_to_image",
+            "arguments": {"task": "anime", "image_b64": image_b64}
+        }
+    });
+    let body = serde_json::to_vec(&message).expect("request json");
+    assert!(
+        body.len() > 4 * 1024 * 1024,
+        "the request must exceed rmcp's 4 MiB default"
+    );
+    let request = axum::http::Request::post("/mcp")
+        .header("host", "127.0.0.1")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(axum::body::Body::from(body))
+        .expect("request");
+    let response = app.oneshot(request).await.expect("router response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("response body")
+        .to_bytes();
+    let text = String::from_utf8_lossy(&bytes);
+    let data = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data:"))
+        .map(str::trim)
+        .unwrap_or(&text);
+    let payload: Value = serde_json::from_str(data).expect("JSON-RPC payload");
+    assert_eq!(payload["result"]["isError"], json!(false), "{payload}");
+    assert_eq!(
+        payload["result"]["content"][0]["data"],
+        json!("AAAA"),
+        "the tool returned its image block, not a transport 413"
+    );
+    let request = only(&stub);
+    let upstream = json_body(&request);
+    assert_eq!(
+        upstream["image_b64"].as_str().map(str::len),
+        Some(5_000_000)
+    );
 }
 
 // ── scope gating ───────────────────────────────────────────────────────────────────────────

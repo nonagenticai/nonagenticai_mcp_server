@@ -99,6 +99,11 @@ const CALL_REFUSAL: &str = "tool_request_denied";
 /// The cursor grammar's bound: anything longer cannot be one of this service's cursors.
 const CURSOR_MAX_BYTES: usize = 512;
 
+/// The largest `/mcp` request body the transport reads. rmcp's default is 4 MiB, below the
+/// builtin `jeveration` image tools' base64 argument allowance (26 MiB), so an image over
+/// 4 MiB would be refused 413 by the transport before tool dispatch.
+const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+
 /// The MCP handler: the catalog pool, the configured page bound, the live resolver, the
 /// execution service and the execution settings. Built once per service; the pool and resolver
 /// are shared, and nothing is cached per caller.
@@ -914,6 +919,8 @@ pub fn service_with_builtin(
     config.legacy_session_mode = false;
     // `false` = SSE frames, matching fastmcp's `json_response=False`.
     config.json_response = false;
+    // Builtin image arguments carry base64 images up to 26 MiB, above rmcp's 4 MiB default.
+    config.max_request_body_bytes = MAX_REQUEST_BODY_BYTES;
     // The reference does not restrict Host at all: it builds its app with FastMCP's `http_app`,
     // whose host/origin guard is off by default (`http_host_origin_protection = False`,
     // `fastmcp/settings.py:282`; its SDK middleware is likewise constructed disabled when no

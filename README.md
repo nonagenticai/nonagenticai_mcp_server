@@ -165,6 +165,8 @@ Nothing has a default port, and the server refuses to start without `DATABASE_UR
 | `MCP_EXECUTION_GLOBAL_SLOTS` | `1` | Runner slots across all tenants. |
 | `MCP_EXECUTION_PER_TENANT_SLOTS` | `1` | Runner slots per tenant. |
 | `MCP_RUN_NAMESPACE` | `mcp-runs` | Namespace the worker creates runner pods in. |
+| `JEVERATION_URL` | unset | Jeveration service base URL for the builtin `jeveration` tools; unset makes them answer a permanent configuration error. |
+| `JEVERATION_TOKEN` | unset | Bearer token for the Jeveration service (from a Secret); never logged. |
 
 Secrets — the admin key, the credential bundle, the licence-minter client secret and the source
 encryption key — are read from mounted files or dedicated variables, never from this table.
