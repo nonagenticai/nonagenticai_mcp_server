@@ -282,8 +282,8 @@ fn truncate_detail(raw: &str) -> String {
     raw.trim().chars().take(300).collect()
 }
 
-/// A readable detail from an upstream error body: `detail`, `error` or `message` in JSON, else
-/// the trimmed body text, bounded and never the request.
+/// A bounded upstream error detail, used only to classify a 429 (cooldown vs busy); it is
+/// never reflected into the tool error text or the audit details.
 fn error_detail(body: &[u8]) -> String {
     if let Ok(value) = serde_json::from_slice::<Value>(body) {
         for key in ["detail", "error", "message"] {
@@ -302,20 +302,12 @@ fn error_detail(body: &[u8]) -> String {
     truncate_detail(&String::from_utf8_lossy(body))
 }
 
-fn with_detail(base: String, detail: &str) -> String {
-    if detail.is_empty() {
-        base
-    } else {
-        format!("{base}: {detail}")
-    }
-}
-
-/// Map one non-2xx status to the tool-error contract.
+/// Map one non-2xx status to the tool-error contract. The upstream body is never echoed:
+/// only fixed text, the status, the path and the `Retry-After` seconds leave this function.
 fn map_error(status: u16, retry_after: Option<&str>, body: &[u8], path: &str) -> String {
-    let detail = error_detail(body);
     match status {
         429 => {
-            let lower = detail.to_ascii_lowercase();
+            let lower = error_detail(body).to_ascii_lowercase();
             let kind = if lower.contains("cool") {
                 "cooldown"
             } else if lower.contains("busy")
@@ -330,21 +322,13 @@ fn map_error(status: u16, retry_after: Option<&str>, body: &[u8], path: &str) ->
             if let Some(seconds) = retry_after.and_then(parse_retry_after) {
                 text.push_str(&format!("; retry after {seconds}s"));
             }
-            with_detail(text, &detail)
+            text
         }
-        503 => with_detail(
-            format!("[retryable] 503 unavailable from POST {path}"),
-            &detail,
-        ),
+        503 => format!("[retryable] 503 unavailable from POST {path}"),
         401 => format!("[permanent] Jeveration credentials rejected (401 from POST {path})"),
-        400 | 413 => with_detail(
-            format!("[permanent] invalid input: {status} from POST {path}"),
-            &detail,
-        ),
-        code if (500..600).contains(&code) => {
-            with_detail(format!("[retryable] {code} from POST {path}"), &detail)
-        }
-        code => with_detail(format!("[permanent] {code} from POST {path}"), &detail),
+        400 | 413 => format!("[permanent] invalid input: {status} from POST {path}"),
+        code if (500..600).contains(&code) => format!("[retryable] {code} from POST {path}"),
+        code => format!("[permanent] {code} from POST {path}"),
     }
 }
 
@@ -415,21 +399,32 @@ fn validate_image(image_b64: &str) -> Result<(), String> {
     }
 }
 
-/// The response metadata: every backend field except `cuda` and every `*_b64` payload.
+/// The response metadata: every backend field except `cuda` and every `*_b64` payload, at any
+/// nesting depth.
 fn metadata_without_payloads(value: &Value, path: &str) -> Result<Value, String> {
-    let Value::Object(fields) = value else {
+    if !value.is_object() {
         return Err(format!(
             "[retryable] invalid response from POST {path}: expected an object"
         ));
-    };
-    let mut metadata = Map::new();
-    for (key, field) in fields {
-        if key == "cuda" || key.ends_with("_b64") {
-            continue;
-        }
-        metadata.insert(key.clone(), field.clone());
     }
-    Ok(Value::Object(metadata))
+    Ok(strip_payloads(value))
+}
+
+fn strip_payloads(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => {
+            let mut stripped = Map::new();
+            for (key, field) in fields {
+                if key == "cuda" || key.ends_with("_b64") {
+                    continue;
+                }
+                stripped.insert(key.clone(), strip_payloads(field));
+            }
+            Value::Object(stripped)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(strip_payloads).collect()),
+        other => other.clone(),
+    }
 }
 
 fn payload(value: &Value, key: &str, path: &str) -> Result<String, String> {
