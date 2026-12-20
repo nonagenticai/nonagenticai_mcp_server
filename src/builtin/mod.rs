@@ -14,6 +14,7 @@
 pub mod audit;
 pub mod builder;
 pub mod carebus;
+pub mod jeveration;
 pub mod legal;
 pub mod provider;
 pub mod research;
@@ -57,4 +58,5 @@ pub fn register(provider: &mut BuiltinProvider) {
     legal::register(provider); // eli, eurlex, duw, kio, krs, vat, saos, uokik (gated)
     web::register(provider); // scrape
     research::register(provider); // the statistics tools
+    jeveration::register(provider); // text_to_image, image_to_image, dense
 }

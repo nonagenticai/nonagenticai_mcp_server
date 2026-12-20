@@ -777,6 +777,30 @@ async fn an_agent_tenant_licence_without_a_binding_is_a_builtin_caller() {
 }
 
 #[tokio::test]
+async fn a_jeveration_tenant_licence_without_a_binding_is_a_builtin_caller() {
+    // The jeveration app licence reaches the builtin surface with no binding and is scoped to
+    // the jeveration namespace alone by `scope::LICENCE_SCOPES`.
+    let mut licence = active_licence("jeveration", TENANT, "tenant");
+    licence["subject_id"] = json!(format!("svc:{TENANT}:jeveration"));
+    let authority = authority(licence).await;
+    let app = probe(auth(&config(Some(&authority.url), None, None)));
+    let (status, _, body) = call(
+        app,
+        Request::post("/mcp")
+            .header("x-tenant-id", format!("Bearer {LICENCE_TOKEN}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["binding_id"], Value::Null);
+    assert_eq!(body["tenant_id"], TENANT);
+    assert_eq!(body["subject"], format!("svc:{TENANT}:jeveration"));
+    assert_eq!(body["licence"]["app"], json!("jeveration"));
+    assert_eq!(body["licence"]["subject_kind"], json!("tenant"));
+}
+
+#[tokio::test]
 async fn a_builtin_caller_may_not_use_another_path() {
     let authority = authority(care_bus_licence()).await;
     let app = probe(auth(&config(Some(&authority.url), None, None)));

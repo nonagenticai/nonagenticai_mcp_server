@@ -58,6 +58,10 @@ pub struct Config {
     pub packages: PackageLimits,
     /// The `MCP_*` execution queue, timeout and retention bounds.
     pub execution: ExecutionSettings,
+    /// `JEVERATION_URL` / `JEVERATION_TOKEN`: the image service behind the builtin `jeveration`
+    /// tools. Both are optional at startup; an unset pair makes every jeveration tool answer a
+    /// permanent configuration error.
+    pub jeveration: JeverationSettings,
 }
 
 impl Config {
@@ -118,7 +122,45 @@ impl Config {
             // `get` is also consumed by `PackageLimits::from_lookup` below, so hand this
             // settings block its own borrowing closure instead of moving the shared one.
             execution: ExecutionSettings::from_lookup(|key| get(key))?,
+            jeveration: JeverationSettings::from_lookup(|key| get(key))?,
             packages: PackageLimits::from_lookup(get)?,
+        })
+    }
+}
+
+/// The Jeveration image service's deployment settings (`JEVERATION_URL`, `JEVERATION_TOKEN`).
+///
+/// Both are optional: the builtin `jeveration` tools resolve them per call and refuse with a
+/// `[permanent]` error when either is unset, so the server starts without the integration. The
+/// token is write-only as far as logs go — [`Debug`] prints a redaction.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct JeverationSettings {
+    /// The service base URL, trimmed; `None` when unset or blank.
+    pub url: Option<String>,
+    /// The bearer token; `None` when unset or blank. Never rendered.
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for JeverationSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JeverationSettings")
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl JeverationSettings {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Testable core of [`JeverationSettings::from_env`]. Empty values count as unset.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let get = |key: &str| get(key).filter(|value| !value.trim().is_empty());
+        Ok(Self {
+            url: get("JEVERATION_URL").map(|value| value.trim().to_owned()),
+            token: get("JEVERATION_TOKEN").map(|value| value.trim().to_owned()),
         })
     }
 }
@@ -2154,6 +2196,37 @@ mod tests {
             cfg(&[("DATABASE_URL", "postgres://x"), ("BIND_ADDR", "nope")]),
             Err(ConfigError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn jeveration_settings_are_optional_and_its_token_is_redacted() {
+        let c = cfg(&[("DATABASE_URL", "postgres://x"), ("BIND_ADDR", "0.0.0.0:9")]).unwrap();
+        assert_eq!(c.jeveration.url, None);
+        assert_eq!(c.jeveration.token, None);
+
+        let c = cfg(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("BIND_ADDR", "0.0.0.0:9"),
+            ("JEVERATION_URL", " https://jeveration.example.test/ "),
+            ("JEVERATION_TOKEN", "test-secret-token"),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.jeveration.url.as_deref(),
+            Some("https://jeveration.example.test/")
+        );
+        assert_eq!(c.jeveration.token.as_deref(), Some("test-secret-token"));
+        let debug = format!("{:?}", c.jeveration);
+        assert!(debug.contains("<redacted>"), "{debug}");
+        assert!(!debug.contains("test-secret-token"), "{debug}");
+
+        let blank = cfg(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("BIND_ADDR", "0.0.0.0:9"),
+            ("JEVERATION_URL", "   "),
+        ])
+        .unwrap();
+        assert_eq!(blank.jeveration.url, None);
     }
 
     #[test]
