@@ -55,6 +55,9 @@ pub struct BuiltinTool {
     pub input_schema: Map<String, Value>,
     /// The tool's implementation.
     pub handler: Handler,
+    /// Optional override for the declared-schema instance byte cap. Tools whose arguments carry
+    /// a binary payload as base64 (images) raise it above the default 1 MiB bound.
+    pub max_instance_bytes: Option<usize>,
 }
 
 impl BuiltinTool {
@@ -73,7 +76,14 @@ impl BuiltinTool {
             description: description.into(),
             input_schema,
             handler,
+            max_instance_bytes: None,
         }
+    }
+
+    /// Raise this tool's declared-schema instance byte cap (default [`SchemaLimits`]).
+    pub fn with_max_instance_bytes(mut self, bytes: usize) -> Self {
+        self.max_instance_bytes = Some(bytes);
+        self
     }
 }
 
@@ -174,7 +184,11 @@ impl BuiltinProvider {
 
         let schema = validation_view(&Value::Object(tool.input_schema.clone()));
         let instance = Value::Object(arguments.clone());
-        if let Err(error) = validate_instance(&schema, &instance, &SchemaLimits::default()) {
+        let mut limits = SchemaLimits::default();
+        if let Some(max_instance_bytes) = tool.max_instance_bytes {
+            limits.max_instance_bytes = max_instance_bytes;
+        }
+        if let Err(error) = validate_instance(&schema, &instance, &limits) {
             let text = invalid_arguments(&error);
             audit::record(
                 self.sink.clone(),
@@ -427,6 +441,63 @@ mod tests {
                 .text
                 .starts_with("invalid arguments: ")
         );
+    }
+
+    #[tokio::test]
+    async fn a_tool_can_raise_the_instance_byte_cap_for_a_large_payload() {
+        let declared = serde_json::json!({
+            "type": "object",
+            "properties": {"image_b64": {"type": "string"}},
+            "required": ["image_b64"],
+            "additionalProperties": false,
+        });
+        let ok: Handler = Arc::new(|_caller, _arguments| {
+            boxed(async { Ok(CallToolResult::success(vec![ContentBlock::text("ok")])) })
+        });
+        let mut provider = BuiltinProvider::new();
+        provider.register(BuiltinTool::new(
+            "crm",
+            "default_cap",
+            "d",
+            declared.as_object().cloned().expect("schema object"),
+            ok.clone(),
+        ));
+        provider.register(
+            BuiltinTool::new(
+                "jeveration",
+                "large_cap",
+                "l",
+                declared.as_object().cloned().expect("schema object"),
+                ok,
+            )
+            .with_max_instance_bytes(4 * 1024 * 1024),
+        );
+        let mut arguments = Map::new();
+        arguments.insert("image_b64".to_owned(), Value::String("A".repeat(1_500_000)));
+
+        let refused = provider
+            .call(
+                &caller("carebus-tool-executor"),
+                "crm_default_cap",
+                arguments.clone(),
+            )
+            .await;
+        assert_eq!(refused.is_error, Some(true));
+        let text = refused.content[0]
+            .as_text()
+            .expect("refusal text")
+            .text
+            .clone();
+        assert!(!text.contains("AAAA"), "the refusal never echoes the value");
+
+        let allowed = provider
+            .call(
+                &caller("licence:jeveration"),
+                "jeveration_large_cap",
+                arguments,
+            )
+            .await;
+        assert_eq!(allowed.is_error, Some(false), "{allowed:?}");
     }
 
     #[tokio::test]

@@ -6,8 +6,9 @@
 //!   care-bus contract, `carebus-researcher` gets the legal, web and research tools.
 //! * A licence caller's scope comes from the introspected licence's application key, prefixed
 //!   with [`LICENCE_SCOPE_PREFIX`] so no `azp` can name one: `care-bus` gets the care-bus and
-//!   researcher tools, `mcp` gets the builder tools. Only a TENANT-LEVEL licence
-//!   ([`SubjectKind::Tenant`]) of a scoped application gets a scope at all; a member's
+//!   researcher tools, `mcp` gets the builder tools, `agent` gets its exact website-tool
+//!   allowlist, and `jeveration` gets the jeveration namespace alone. Only a TENANT-LEVEL
+//!   licence ([`SubjectKind::Tenant`]) of a scoped application gets a scope at all; a member's
 //!   per-login licence gets nothing.
 //! * Any other `azp`, any unscoped licence, and the empty scope key grant NOTHING: an empty
 //!   listing, and every call denied with [`DENIED_MESSAGE`].
@@ -39,12 +40,16 @@ pub const CAREBUS_LICENCE_APP: &str = "care-bus";
 pub const MCP_LICENCE_APP: &str = "mcp";
 /// The agent platform's licence application: tenant-level callers get the website action tools.
 pub const AGENT_LICENCE_APP: &str = "agent";
+/// The image service's licence application: tenant-level callers get the jeveration tools only.
+pub const JEVERATION_LICENCE_APP: &str = "jeveration";
 /// Prefixed so no `azp` can name a licence scope.
 pub const LICENCE_SCOPE_PREFIX: &str = "licence:";
 /// The builder's scope key (`LICENCE_SCOPE_PREFIX + MCP_LICENCE_APP`).
 pub const MCP_LICENCE_SCOPE: &str = "licence:mcp";
 /// The agent platform's scope key (`LICENCE_SCOPE_PREFIX + AGENT_LICENCE_APP`).
 pub const AGENT_LICENCE_SCOPE: &str = "licence:agent";
+/// The image service's scope key (`LICENCE_SCOPE_PREFIX + JEVERATION_LICENCE_APP`).
+pub const JEVERATION_LICENCE_SCOPE: &str = "licence:jeveration";
 /// The exact builtin tools an `agent` tenant licence may use: website CRM lead capture
 /// (`crm_capture_lead`, `crm_add_note`, `crm_link_contact_company`), website chat handover
 /// recording (`crm_record_handover`), the website early-access request (`early_access_request`),
@@ -84,6 +89,8 @@ pub const CAREBUS_NAMESPACES: &[&str] = &[
 pub const RESEARCHER_NAMESPACES: &[&str] = &["legal", "web", "research"];
 /// The tool builder's namespace.
 pub const BUILDER_NAMESPACES: &[&str] = &["builder"];
+/// The Jeveration image service's namespace: its three tools and nothing else.
+pub const JEVERATION_NAMESPACES: &[&str] = &["jeveration"];
 
 /// The care-bus licence's set: the care-bus contract plus the researcher set.
 pub const CAREBUS_LICENCE_NAMESPACES: &[&str] = &[
@@ -113,6 +120,7 @@ pub const LICENCE_SCOPES: &[(&str, &[&str])] = &[
     (CAREBUS_LICENCE_APP, CAREBUS_LICENCE_NAMESPACES),
     (MCP_LICENCE_APP, BUILDER_NAMESPACES),
     (AGENT_LICENCE_APP, AGENT_LICENCE_NAMESPACES),
+    (JEVERATION_LICENCE_APP, JEVERATION_NAMESPACES),
 ];
 
 /// Whether `scope` may use the builtin tool `wire` in namespace `tool_scope`.
@@ -166,7 +174,7 @@ pub fn wire_name(namespace: &str, function: &str) -> String {
 /// `mcp_tool_call_audit_principal_kind_check` constraint admits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerKind {
-    /// A licence caller without a binding.
+    /// A licence caller without a binding (care-bus, jeveration or another non-builder app).
     CarebusLicence,
     /// A Keycloak service account.
     KeycloakService,
@@ -348,9 +356,85 @@ mod tests {
         assert_eq!(namespaces(MCP_LICENCE_SCOPE), BUILDER_NAMESPACES);
         assert_eq!(namespaces("licence:care-bus"), CAREBUS_LICENCE_NAMESPACES);
         assert!(namespaces(AGENT_LICENCE_SCOPE).is_empty());
+        assert_eq!(namespaces(JEVERATION_LICENCE_SCOPE), JEVERATION_NAMESPACES);
         for scope in ["", "unknown-client", "licence:unknown", "care-bus"] {
             assert!(namespaces(scope).is_empty(), "{scope}");
         }
+    }
+
+    #[test]
+    fn the_jeveration_licence_allows_only_the_jeveration_namespace() {
+        assert_eq!(
+            licence_scope(Some(JEVERATION_LICENCE_APP), Some(SubjectKind::Tenant)),
+            JEVERATION_LICENCE_SCOPE
+        );
+        assert_eq!(
+            licence_scope(Some(JEVERATION_LICENCE_APP), Some(SubjectKind::Member)),
+            ""
+        );
+        assert_eq!(licence_scope(Some(JEVERATION_LICENCE_APP), None), "");
+        for wire in [
+            "jeveration_text_to_image",
+            "jeveration_image_to_image",
+            "jeveration_dense",
+        ] {
+            assert!(allows(JEVERATION_LICENCE_SCOPE, "jeveration", wire));
+        }
+        // It grants no other family, no builder namespace and nothing by bare app name.
+        assert!(!allows(
+            JEVERATION_LICENCE_SCOPE,
+            "builder",
+            "builder_create_tool"
+        ));
+        assert!(!allows(
+            JEVERATION_LICENCE_SCOPE,
+            "crm",
+            "crm_verify_customer"
+        ));
+        assert!(!allows(JEVERATION_LICENCE_SCOPE, "legal", "legal_eli_act"));
+        assert!(!allows("jeveration", "jeveration", "jeveration_dense"));
+        // Old scopes do not gain the jeveration namespace.
+        assert!(!allows(
+            "licence:care-bus",
+            "jeveration",
+            "jeveration_dense"
+        ));
+        assert!(!allows(MCP_LICENCE_SCOPE, "jeveration", "jeveration_dense"));
+        assert!(!allows(
+            AGENT_LICENCE_SCOPE,
+            "jeveration",
+            "jeveration_dense"
+        ));
+        assert!(!allows(
+            CAREBUS_TOOL_EXECUTOR,
+            "jeveration",
+            "jeveration_dense"
+        ));
+        assert!(!allows(
+            CAREBUS_RESEARCHER,
+            "jeveration",
+            "jeveration_dense"
+        ));
+    }
+
+    #[test]
+    fn a_jeveration_tenant_licence_derives_its_scope_from_the_reported_facts() {
+        let tenant = facts_principal(
+            JEVERATION_LICENCE_APP,
+            SubjectKind::Tenant,
+            "svc:t:jeveration",
+        );
+        let caller = BuiltinCaller::from_principal(&tenant);
+        assert_eq!(caller.scope, JEVERATION_LICENCE_SCOPE);
+        assert_eq!(caller.kind, CallerKind::CarebusLicence);
+        assert_eq!(caller.license_id, None);
+
+        let member = facts_principal(
+            JEVERATION_LICENCE_APP,
+            SubjectKind::Member,
+            "svc:t:jeveration",
+        );
+        assert_eq!(BuiltinCaller::from_principal(&member).scope, "");
     }
 
     #[test]
