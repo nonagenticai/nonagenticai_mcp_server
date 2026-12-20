@@ -223,9 +223,11 @@ pub struct Clients {
 #[derive(Clone)]
 enum ClientSource {
     Env,
-    Lookup(Arc<dyn Fn(&str) -> Option<String> + Send + Sync>),
+    Lookup(Lookup),
     Pinned(Client),
 }
+
+type Lookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 impl Default for Clients {
     fn default() -> Self {
@@ -273,7 +275,7 @@ fn parse_retry_after(raw: &str) -> Option<u64> {
         return Some(seconds);
     }
     let seconds = trimmed.parse::<f64>().ok()?;
-    (seconds.is_finite() && seconds >= 0.0).then(|| seconds.ceil() as u64)
+    (seconds.is_finite() && seconds >= 0.0).then_some(seconds.ceil() as u64)
 }
 
 fn truncate_detail(raw: &str) -> String {
@@ -372,7 +374,7 @@ fn integer_value(value: &Value) -> Option<i64> {
     }
     let float = value.as_f64()?;
     let in_range = (i64::MIN as f64..=i64::MAX as f64).contains(&float);
-    (float.is_finite() && float.fract() == 0.0 && in_range).then(|| float as i64)
+    (float.is_finite() && float.fract() == 0.0 && in_range).then_some(float as i64)
 }
 
 fn optional_seed(arguments: &Map<String, Value>) -> Result<Option<i64>, String> {
