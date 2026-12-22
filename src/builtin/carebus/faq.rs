@@ -261,12 +261,27 @@ async fn ask_streamed(
     done.ok_or_else(|| "[retryable] /api/ask/stream ended without a done frame".to_owned())
 }
 
+/// The prompt number of the document at `position` (0-based) in the prompt's document order.
+///
+/// One numbering derivation for both branches: strata_rag's `AskDocument::number` is the 1-based
+/// position in the prompt (`documents()` assigns `n + 1` in `group_documents(results)` order, the
+/// number the answer's markers cite), so it is authoritative when strata supplies it; without it
+/// the position itself is the prompt number. A source keeps that number even when only some
+/// documents are cited, so the emitted list may have gaps and is never compacted.
+fn prompt_number(doc: Option<&Value>, position: usize) -> u64 {
+    doc.and_then(|d| d.get("number"))
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0)
+        .unwrap_or(position as u64 + 1)
+}
+
 /// One source per **cited document**, in strata_rag's `documents` order, and one citation (the
 /// document's first cited chunk) per source.
 ///
 /// The source carries the document's retrieved passages joined as the model read them under that
 /// number, so a downstream step that needs the text (and the case record) has it. An older strata
-/// without `documents` is grouped from the cited chunks by `document_id` instead.
+/// without `documents` is grouped from the cited chunks by `document_id` instead, numbered by the
+/// same prompt document order (first appearance in `results`) rather than citation order.
 fn document_sources(answer: &Value) -> (Vec<Value>, Vec<Value>) {
     let results = answer
         .get("results")
@@ -290,7 +305,7 @@ fn document_sources(answer: &Value) -> (Vec<Value>, Vec<Value>) {
     let mut sources = Vec::new();
     let mut citations = Vec::new();
     if let Some(documents) = answer.get("documents").and_then(Value::as_array) {
-        for doc in documents {
+        for (position, doc) in documents.iter().enumerate() {
             let ids: Vec<Value> = doc
                 .get("chunk_ids")
                 .and_then(Value::as_array)
@@ -307,7 +322,7 @@ fn document_sources(answer: &Value) -> (Vec<Value>, Vec<Value>) {
                 .collect::<Vec<_>>()
                 .join("\n\n");
             sources.push(json!({
-                "number": detail(doc, "number"),
+                "number": prompt_number(Some(doc), position),
                 "chunk_id": first,
                 "document_id": detail(doc, "document_id"),
                 "store_path": detail(doc, "store_path"),
@@ -322,7 +337,17 @@ fn document_sources(answer: &Value) -> (Vec<Value>, Vec<Value>) {
         return (sources, citations);
     }
 
-    // Older strata: number documents by first appearance in the citations.
+    // The prompt's document order, as strata_rag's `group_documents(results)` derives it: each
+    // document's 1-based position among the distinct documents in retrieval order. The emitted
+    // subset keeps those numbers (gaps stay gaps); numbering the cited groups 1..n by citation
+    // order would point a marker at the wrong document.
+    let mut order: Vec<Value> = Vec::new();
+    for result in &results {
+        let document = detail(result, "document_id");
+        if !order.contains(&document) {
+            order.push(document);
+        }
+    }
     let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
     for id in &cited {
         let Some(result) = results.iter().rfind(|r| r.get("chunk_id") == Some(id)) else {
@@ -338,7 +363,10 @@ fn document_sources(answer: &Value) -> (Vec<Value>, Vec<Value>) {
             groups.push((document, vec![id.clone()]));
         }
     }
-    for (n, (document, ids)) in groups.iter().enumerate() {
+    for (position, document) in order.iter().enumerate() {
+        let Some((_, ids)) = groups.iter().find(|(d, _)| d == document) else {
+            continue;
+        };
         let ord = |id: &Value| -> i64 {
             results
                 .iter()
@@ -363,9 +391,9 @@ fn document_sources(answer: &Value) -> (Vec<Value>, Vec<Value>) {
             .collect::<Vec<_>>()
             .join("\n\n");
         sources.push(json!({
-            "number": n + 1,
+            "number": prompt_number(None, position),
             "chunk_id": first,
-            "document_id": document,
+            "document_id": detail(&result, "document_id"),
             "store_path": detail(&result, "store_path"),
             "title": detail(&result, "title"),
             "source": detail(&result, "source"),

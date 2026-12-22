@@ -1260,6 +1260,141 @@ async fn faq_ask_groups_without_documents_when_the_strata_is_older() {
 }
 
 #[tokio::test]
+async fn faq_ask_keeps_the_prompt_number_when_only_some_documents_are_cited() {
+    let (base, stub) = local_server().await;
+    let documents: Vec<Value> = (1..=5)
+        .map(|n| {
+            json!({
+                "number": n,
+                "document_id": format!("d-{n}"),
+                "store_path": ["care"],
+                "layer": "tenant",
+                "source": format!("https://example.test/page-{n}"),
+                "title": format!("Page {n}"),
+                "page_start": null,
+                "page_end": null,
+                "chunk_ids": [format!("chunk-{n}")],
+            })
+        })
+        .collect();
+    let results: Vec<Value> = (1..=5)
+        .map(|n| {
+            json!({
+                "chunk_id": format!("chunk-{n}"),
+                "document_id": format!("d-{n}"),
+                "store_path": ["care"],
+                "ord": 0,
+                "text": format!("passage {n}"),
+            })
+        })
+        .collect();
+    stub.reply(
+        StatusCode::OK,
+        json!({
+            "answer": "One [1] and five [5].",
+            "citations": ["chunk-1", "chunk-5"],
+            "documents": documents,
+            "results": results,
+            "timings_ms": {},
+        }),
+    );
+    let out = faq::ask(&service(&base, "rag-tok"), "q", None, None, None, None)
+        .await
+        .expect("an answer");
+
+    let sources = out["sources"].as_array().expect("sources");
+    assert_eq!(sources.len(), 2, "only the cited documents are sources");
+    assert_eq!(sources[0]["number"], json!(1));
+    assert_eq!(sources[0]["source"], json!("https://example.test/page-1"));
+    assert_eq!(sources[1]["number"], json!(5));
+    assert_eq!(sources[1]["source"], json!("https://example.test/page-5"));
+    assert_eq!(
+        out["citations"],
+        json!(["chunk-1", "chunk-5"]),
+        "one citation per cited document, in prompt order"
+    );
+}
+
+#[tokio::test]
+async fn faq_ask_numbers_documents_without_a_number_by_prompt_position() {
+    let (base, stub) = local_server().await;
+    stub.reply(
+        StatusCode::OK,
+        json!({
+            "answer": "The second page [2].",
+            "citations": ["chunk-2"],
+            "documents": [
+                {
+                    "document_id": "d-1",
+                    "source": "https://example.test/page-1",
+                    "chunk_ids": ["chunk-1"],
+                },
+                {
+                    "document_id": "d-2",
+                    "source": "https://example.test/page-2",
+                    "chunk_ids": ["chunk-2"],
+                },
+            ],
+            "results": [
+                {"chunk_id": "chunk-1", "document_id": "d-1", "text": "first"},
+                {"chunk_id": "chunk-2", "document_id": "d-2", "text": "second"},
+            ],
+            "timings_ms": {},
+        }),
+    );
+    let out = faq::ask(&service(&base, "rag-tok"), "q", None, None, None, None)
+        .await
+        .expect("an answer");
+
+    assert_eq!(
+        out["sources"][0]["number"],
+        json!(2),
+        "prompt position, not 1"
+    );
+    assert_eq!(
+        out["sources"][0]["source"],
+        json!("https://example.test/page-2")
+    );
+}
+
+#[tokio::test]
+async fn faq_ask_numbers_older_strata_documents_by_prompt_order_not_citation_order() {
+    let (base, stub) = local_server().await;
+    // The answer cited document C ([3]) before document A ([1]); without `documents` the
+    // numbering still follows retrieval order (A=1, B=2, C=3), never the citation order.
+    stub.reply(
+        StatusCode::OK,
+        json!({
+            "answer": "C [3] then A [1].",
+            "citations": ["chunk-c", "chunk-a"],
+            "results": [
+                {"chunk_id": "chunk-a", "document_id": "d-a", "ord": 0, "text": "a",
+                 "source": "https://example.test/a"},
+                {"chunk_id": "chunk-b", "document_id": "d-b", "ord": 0, "text": "b",
+                 "source": "https://example.test/b"},
+                {"chunk_id": "chunk-c", "document_id": "d-c", "ord": 0, "text": "c",
+                 "source": "https://example.test/c"},
+            ],
+            "timings_ms": {},
+        }),
+    );
+    let out = faq::ask(&service(&base, "rag-tok"), "q", None, None, None, None)
+        .await
+        .expect("an answer");
+
+    let sources = out["sources"].as_array().expect("sources");
+    assert_eq!(sources.len(), 2, "only the cited documents are sources");
+    assert_eq!(sources[0]["document_id"], json!("d-a"));
+    assert_eq!(sources[0]["number"], json!(1));
+    assert_eq!(sources[1]["document_id"], json!("d-c"));
+    assert_eq!(
+        sources[1]["number"],
+        json!(3),
+        "document C is prompt number 3; a compacted 1..n would misname it"
+    );
+}
+
+#[tokio::test]
 async fn faq_ask_forwards_the_job_persona_and_the_answer_budget() {
     let (base, stub) = local_server().await;
     stub.reply(
