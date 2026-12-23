@@ -918,6 +918,11 @@ async fn list_refuses_an_inventory_it_cannot_page() {
 // ── the attach channel's buffered reads ─────────────────────────────────────────────────
 
 #[tokio::test]
+// Tokio 1.55 deprecated `tokio::io::simplex` in favour of `tokio_util::io::simplex`, but the
+// production kube attach streams are still `tokio` simplex split halves: dropping one half
+// leaves the other open (they share one stream), which these tests reproduce. Tokio documents
+// that the deprecated function will never be removed.
+#[allow(deprecated)]
 async fn receive_drains_only_bytes_already_written() {
     let (stdout_reader, mut stdout_writer) = tokio::io::simplex(1024);
     let (stderr_reader, mut stderr_writer) = tokio::io::simplex(1024);
@@ -968,6 +973,7 @@ async fn receive_drains_only_bytes_already_written() {
 }
 
 #[tokio::test]
+#[allow(deprecated)] // split halves with shared-stream closure; see the test above
 async fn the_attach_status_is_the_closure_signal() {
     let (stdout_reader, mut stdout_writer) = tokio::io::simplex(1024);
     let (stderr_reader, _stderr_writer) = tokio::io::simplex(1024);
@@ -1009,6 +1015,7 @@ async fn the_attach_status_is_the_closure_signal() {
 }
 
 #[tokio::test]
+#[allow(deprecated)] // split halves with shared-stream closure; see the test above
 async fn send_writes_the_frame_to_stdin() {
     let (stdin_reader, stdin_writer) = tokio::io::simplex(1024);
     let mut channel = KataAttach::from_streams(Some(stdin_writer), None, None);
