@@ -16,12 +16,12 @@ name = "mcp-server-rs"
 path = "src/main.rs"
 
 [dependencies]
-tokio = { version = "1.53.3", features = ["full"] }
+tokio = { version = "1.55.0", features = ["full"] }
 axum = "0.8.9"
 # Runtime queries only (sqlx::query / query_as with binds). Never the compile-time
 # `query!` macros: they need a live DB (or an offline cache) at build time. `macros` is
 # here for `sqlx::migrate!`, which only embeds migrations/ and needs no DB.
-sqlx = { version = "0.9.0", default-features = false, features = [
+sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls",
     "postgres",
@@ -31,16 +31,16 @@ sqlx = { version = "0.9.0", default-features = false, features = [
 ] }
 utoipa = { version = "6.0.0", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
-clap = { version = "4.6.7", features = ["derive", "env"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
-thiserror = "2.0.21"
-serde = { version = "1.0.229", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+thiserror = "2.0.23"
+serde = { version = "1.0.230", features = ["derive"] }
 # `preserve_order` is load-bearing: the worker compares its re-serialisation of a run's
 # manifest with the canonical JSON the Python API wrote at admission. A plain BTreeMap sorts
 # nested `input_schema`/`result_schema` keys, so the two strings never match and every bound
 # run fails preflight. The canonical hashes sort explicitly (`execution::canonical_json`).
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # Binding expiry is a timezone-aware RFC 3339 instant (`BindingSpec.expires_at`).
 chrono = { version = "=0.4.46", features = ["serde"] }
 # The licence authority is an HTTP boundary: authentication introspects the caller's opaque
@@ -50,7 +50,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "rustls",
 ] }
 # Catalog names, operations, app keys and digests are pattern-checked in the domain model.
-regex = "1.12.4"
+regex = "1.13.2"
 # A registered source's base URL is parsed, not pattern-matched: the egress policy must see the
 # same host/port/scheme the HTTP client will use.
 url = "2.5.9"
@@ -63,16 +63,16 @@ percent-encoding = "2.3.2"
 lopdf = "=0.48.0"
 # The worker's backend boundary is a trait the controller holds as `dyn Backend`; AFIT is not
 # dyn-compatible, so the object-safe form comes from this crate.
-async-trait = "0.1.89"
+async-trait = "0.1.92"
 # The worker generates UUIDv7 identities for API permits (the domain keeps its own parser for
 # wire values; generation is not parsing and is not duplicated here).
-uuid = { version = "1.18.1", features = ["v4", "v7"] }
+uuid = { version = "1.30.0", features = ["v4", "v7"] }
 # `mcp_sources` stores one sealed secret per source, AES-256-GCM with the source id as
 # associated data (the reference's `sources/crypto.py`).
 aes-gcm = "0.11.1"
 # The executor's only cluster transport: pod CRUD and the attach websocket. `ws` is the
 # channel-multiplexed attach; rustls matches the rest of the crate.
-kube = { version = "5.2.0", default-features = false, features = [
+kube = { version = "5.3.0", default-features = false, features = [
     "client",
     "rustls-tls",
     "ws",
@@ -81,10 +81,10 @@ k8s-openapi = { version = "0.29.0", default-features = false, features = ["v1_37
 # Two rustls providers are compiled into this binary — aws-lc-rs via kube/reqwest and ring via
 # sqlx — so rustls cannot pick one from its features and panics on the first TLS config. The
 # library installs aws-lc-rs explicitly at every process start (`install_crypto_provider`).
-rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs"] }
 tower-http = { version = "0.7.1", features = ["trace"] }
-rmcp = { version = "3.9.0", features = ["server", "transport-streamable-http-server"] }
-sha2 = "0.11.1"
+rmcp = { version = "3.17.0", features = ["server", "transport-streamable-http-server"] }
+sha2 = "0.11.3"
 # Keycloak service tokens (`/mcp/internal/*`): RS256 against the realm JWKS, selected by `kid`.
 # The crypto backend is aws-lc-rs — the same provider this binary installs at every start
 # (`install_crypto_provider`), so the verifier shares one provider with rustls and kube.
@@ -97,13 +97,13 @@ hmac = "=0.13.0"
 hex = "=0.4.3"
 # A binding token is 32 cryptographically random bytes rendered as URL-safe base64 without
 # padding, and is only ever stored and compared as its SHA-256 digest.
-rand = "0.10.3"
+rand = "0.10.5"
 base64 = "0.23.1"
 subtle = "2.6.1"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "0.5.3", features = ["util"] }
 http-body-util = "0.1.5"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -136,31 +136,3 @@ http-body-util = "0.1.5"
 # Dockerfile builds release.
 [profile.dev]
 debug = 1
-
-# ⛔ RUSTSEC-2026-0459 — REMOVE THIS BLOCK when sqlx releases the fix.
-#
-# `sqlx` is declared above with the postgres driver only; this service uses no
-# sqlite. But Cargo still resolves the `sqlx-sqlite` package into Cargo.lock,
-# because sqlx's `migrate` and `json` features reference it weakly
-# (`sqlx-sqlite?/migrate`). Reproduced from first principles on 2026-11-13: a
-# crate whose ONLY dependency is `sqlx = { default-features = false, features =
-# ["runtime-tokio","postgres","migrate"] }` still locks sqlx-sqlite and
-# libsqlite3-sys. Dropping `macros` does not help; neither does regenerating the
-# lock from scratch. `cargo tree -i sqlx-sqlite` prints "nothing to print", i.e.
-# it is never compiled — but `cargo audit` scans the lock, not the build graph.
-#
-# sqlx-sqlite 0.9.0 (the latest release) pins `libsqlite3-sys >=0.30.1, <0.38.0`,
-# and RUSTSEC-2026-0459 is only fixed in libsqlite3-sys >= 0.39.0 — so no
-# published version of the dependency can carry the fix. sqlx main has already
-# widened the bound to `<0.40.0`; patching sqlx-sqlite to that commit lets
-# libsqlite3-sys resolve to the fixed 0.39.x instead of muting the advisory.
-#
-# Trade-off, deliberate: this pins one package to a git rev. sqlx-sqlite is
-# never compiled, so it cannot affect the built binary; the rev is recorded in
-# Cargo.lock, so `--locked` builds stay reproducible.
-#
-# ⚠️ WHEN sqlx publishes a release whose sqlx-sqlite accepts libsqlite3-sys
-# >= 0.39, delete this block, delete the git entry from Cargo.lock
-# (`cargo update -p sqlx-sqlite`), and confirm `cargo audit` still passes.
-[patch.crates-io]
-sqlx-sqlite = { git = "https://github.com/launchbadge/sqlx", rev = "987b8c5a74b6da8b71da6b5549925a7f6e59aac9" }
