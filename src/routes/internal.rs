@@ -506,3 +506,34 @@ fn platform_tenant(state: &AppState) -> AuthorityId {
     AuthorityId::new(state.platform_tenant_id.to_string())
         .expect("the platform tenant is an RFC 4122 UUID")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A valid `EnsureRequest` JSON document padded with trailing whitespace (which JSON and
+    /// `serde_json` accept) to exactly `len` bytes. The fields stay within their own
+    /// validation bounds, so only the size guard can reject the oversized body.
+    fn ensure_request_json_of_len(len: usize) -> Vec<u8> {
+        let mut body = br#"{"product":"strata","licence_id":"00000000-0000-0000-0000-000000000001","licence_token":"token"}"#.to_vec();
+        assert!(
+            len > body.len(),
+            "EnsureRequest JSON exceeds the requested length"
+        );
+        body.resize(len, b' ');
+        body
+    }
+
+    #[test]
+    fn parse_request_size_guard_rejects_oversized_valid_json() {
+        // Valid EnsureRequest JSON past the limit: without the guard parse_request parses
+        // and validates it Ok, so the assertion fails if the guard is deleted or widened.
+        let oversized = ensure_request_json_of_len(MAX_JSON_BODY_BYTES + 1);
+        assert!(matches!(
+            parse_request(&oversized),
+            Err(InternalError::Invalid)
+        ));
+        let at_limit = ensure_request_json_of_len(MAX_JSON_BODY_BYTES);
+        assert!(parse_request(&at_limit).is_ok());
+    }
+}
