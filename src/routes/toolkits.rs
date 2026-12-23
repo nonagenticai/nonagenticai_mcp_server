@@ -431,3 +431,21 @@ fn version_parameter(value: &str) -> Result<PositiveVersion, ToolkitError> {
     PositiveVersion::new(u64::try_from(value).expect("a positive integer fits u64"))
         .map_err(|_| ToolkitError::Invalid)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::body::valid_json_body_of_len;
+    use serde_json::Value;
+
+    #[test]
+    fn parse_body_size_guard_rejects_oversized_valid_json() {
+        // Valid JSON past the limit: without the guard `serde_json` parses it Ok, so the
+        // assertion fails if the guard is deleted or widened. Whitespace would be rejected
+        // by serde with the same error variant and prove nothing.
+        let oversized = RawBody::from(valid_json_body_of_len(MAX_JSON_BODY_BYTES + 1));
+        assert_eq!(parse_body::<Value>(&oversized), Err(ToolkitError::Invalid));
+        let at_limit = RawBody::from(valid_json_body_of_len(MAX_JSON_BODY_BYTES));
+        assert!(parse_body::<Value>(&at_limit).is_ok());
+    }
+}

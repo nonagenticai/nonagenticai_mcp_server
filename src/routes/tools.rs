@@ -1151,17 +1151,18 @@ impl ToSchema for HTTPValidationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routes::body::valid_json_body_of_len;
 
     #[test]
-    fn parse_body_rejects_bodies_over_the_size_guard() {
-        let oversized = Bytes::from(vec![b' '; MAX_JSON_BODY_BYTES + 1]);
+    fn parse_body_size_guard_rejects_oversized_valid_json() {
+        // Both bodies are valid JSON objects, not whitespace: without the size guard
+        // `serde_json` would deserialize the oversized one Ok, so this assertion fails if
+        // the guard is deleted or widened. Whitespace would be rejected by serde with the
+        // same error variant and prove nothing.
+        let oversized = Bytes::from(valid_json_body_of_len(MAX_JSON_BODY_BYTES + 1));
         assert_eq!(parse_body::<Value>(&oversized), Err(ToolError::Invalid));
-        let mut at_limit = vec![b' '; MAX_JSON_BODY_BYTES];
-        at_limit[..2].copy_from_slice(b"{}");
-        assert_eq!(
-            parse_body::<Value>(&Bytes::from(at_limit)).unwrap(),
-            json!({})
-        );
+        let at_limit = Bytes::from(valid_json_body_of_len(MAX_JSON_BODY_BYTES));
+        assert!(parse_body::<Value>(&at_limit).is_ok());
     }
 
     #[test]

@@ -13,9 +13,33 @@
 /// `MCP_MAX_MANAGEMENT_BYTES` accepts in `AuthConfig::from_lookup`.
 pub const MAX_JSON_BODY_BYTES: usize = 1_048_576;
 
+/// A syntactically valid JSON object (`{"x":"<padding>"}`) of exactly `len` bytes, for the
+/// route modules' body-size guard tests.
+///
+/// Whitespace or malformed JSON is rejected by `serde_json` with the same error variant the
+/// guard returns, so a guard test built from it passes even with the guard deleted. A valid
+/// JSON object past the limit proves the guard itself runs: without it `serde_json` would
+/// deserialize the body `Ok`.
+#[cfg(test)]
+pub(crate) fn valid_json_body_of_len(len: usize) -> Vec<u8> {
+    const PREFIX: &[u8] = br#"{"x":""#;
+    const SUFFIX: &[u8] = br#""}"#;
+    assert!(
+        len >= PREFIX.len() + SUFFIX.len(),
+        "a JSON object needs at least {} bytes",
+        PREFIX.len() + SUFFIX.len()
+    );
+    let mut body = Vec::with_capacity(len);
+    body.extend_from_slice(PREFIX);
+    body.resize(len - SUFFIX.len(), b'x');
+    body.extend_from_slice(SUFFIX);
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::MAX_JSON_BODY_BYTES;
+    use super::valid_json_body_of_len;
     use crate::config::AuthConfig;
 
     #[test]
@@ -27,5 +51,15 @@ mod tests {
         })
         .expect("the ceiling is a valid MCP_MAX_MANAGEMENT_BYTES value");
         assert_eq!(configured.max_management_bytes, MAX_JSON_BODY_BYTES);
+    }
+
+    #[test]
+    fn valid_json_body_of_len_builds_parseable_bodies_of_the_requested_length() {
+        for len in [8usize, 64, MAX_JSON_BODY_BYTES] {
+            let body = valid_json_body_of_len(len);
+            assert_eq!(body.len(), len);
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(value["x"].is_string());
+        }
     }
 }

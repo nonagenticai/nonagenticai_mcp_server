@@ -1506,3 +1506,36 @@ fn mirror_operation(operation: &mut Operation) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::body::valid_json_body_of_len;
+
+    #[test]
+    fn parse_body_size_guard_rejects_oversized_valid_json() {
+        // Valid JSON past the limit: without the guard `serde_json` parses it Ok, so the
+        // assertion fails if the guard is deleted or widened. Whitespace would be rejected
+        // by serde with the same error variant and prove nothing.
+        let oversized = valid_json_body_of_len(MAX_JSON_BODY_BYTES + 1);
+        assert!(matches!(
+            parse_body::<Value>(&oversized),
+            Err(BuilderError::Input(_))
+        ));
+        let at_limit = valid_json_body_of_len(MAX_JSON_BODY_BYTES);
+        assert!(parse_body::<Value>(&at_limit).is_ok());
+    }
+
+    #[test]
+    fn parse_optional_body_size_guard_rejects_oversized_valid_json() {
+        // Not all-whitespace, so it takes the parse branch; still valid JSON, so without
+        // the guard `serde_json` parses it Ok instead of returning BuilderError::Input.
+        let oversized = valid_json_body_of_len(MAX_JSON_BODY_BYTES + 1);
+        assert!(matches!(
+            parse_optional_body::<Value>(&oversized),
+            Err(BuilderError::Input(_))
+        ));
+        let at_limit = valid_json_body_of_len(MAX_JSON_BODY_BYTES);
+        assert!(parse_optional_body::<Value>(&at_limit).is_ok());
+    }
+}
