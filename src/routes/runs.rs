@@ -35,6 +35,7 @@ use crate::catalog::resolver::CatalogResolverError;
 use crate::execution::envelope;
 use crate::execution::service::{ExecutionService, ExecutionServiceError};
 use crate::routes::available::resolver;
+use crate::routes::body::MAX_JSON_BODY_BYTES;
 use crate::routes::health::AnyJson;
 use crate::routes::tools::HTTPValidationError;
 use crate::storage::catalog::CatalogStoreError;
@@ -353,5 +354,8 @@ fn service(state: &AppState) -> ExecutionService {
 }
 
 fn parse_body<T: DeserializeOwned>(body: &RawBody) -> Result<T, RunsError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(RunsError::Invalid);
+    }
     serde_json::from_slice(body).map_err(|_| RunsError::Invalid)
 }

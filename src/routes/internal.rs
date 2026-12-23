@@ -37,6 +37,7 @@ use crate::AppState;
 use crate::auth::{Auth, KeycloakError, KeycloakVerifier, ServicePrincipal};
 use crate::catalog::ids::AuthorityId;
 use crate::config::{AuthConfig, BindingEnsureSettings, ConfigError};
+use crate::routes::body::MAX_JSON_BODY_BYTES;
 use crate::routes::health::AnyJson;
 use crate::routes::tools::HTTPValidationError;
 use crate::storage::bindings_ensure::{
@@ -332,6 +333,9 @@ impl fmt::Debug for EnsureRequest {
 /// The reference's request contract: the product pattern, an RFC 4122 licence id and a
 /// 1-to-4096-character token (its `SecretStr` bounds), strict about unknown fields.
 fn parse_request(body: &[u8]) -> Result<EnsureRequest, InternalError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(InternalError::Invalid);
+    }
     let request: EnsureRequest =
         serde_json::from_slice(body).map_err(|_| InternalError::Invalid)?;
     if !crate::config::product_name(&request.product)

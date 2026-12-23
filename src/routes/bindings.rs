@@ -34,6 +34,7 @@ use crate::catalog::toolkit_models::{
     BindingDescriptor, BindingSpec, BindingUpdate, CredentialProfile, ProfileUpdate,
     RevisionRequest,
 };
+use crate::routes::body::MAX_JSON_BODY_BYTES;
 use crate::routes::health::AnyJson;
 use crate::routes::tools::HTTPValidationError;
 use crate::storage::bindings as binding_store;
@@ -413,6 +414,9 @@ fn platform_tenant() -> AuthorityId {
 }
 
 fn parse_body<T: DeserializeOwned>(body: &RawBody) -> Result<T, BindingError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(BindingError::Invalid);
+    }
     serde_json::from_slice(body).map_err(|_| BindingError::Invalid)
 }
 

@@ -39,6 +39,7 @@ use crate::catalog::models::{Attribution, ExactReference, OperationManifest, Ser
 use crate::catalog::service::{CatalogService, PlatformCatalogService, PlatformServiceError};
 use crate::catalog::validation::SchemaLimits;
 use crate::config::PackageLimits;
+use crate::routes::body::MAX_JSON_BODY_BYTES;
 use crate::routes::health::AnyJson;
 use crate::routes::tools::HTTPValidationError;
 use crate::storage::catalog::{
@@ -591,6 +592,9 @@ fn actor(principal: &Principal) -> Attribution {
 }
 
 fn parse_body<T: DeserializeOwned>(body: &RawBody) -> Result<T, PlatformError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(PlatformError::Invalid);
+    }
     serde_json::from_slice(body).map_err(|_| PlatformError::Invalid)
 }
 
