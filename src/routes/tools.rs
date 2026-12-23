@@ -52,6 +52,7 @@ use crate::catalog::package::PackageFile;
 use crate::catalog::service::{CatalogService, CatalogServiceError};
 use crate::catalog::validation::SchemaLimits;
 use crate::config::PackageLimits;
+use crate::routes::body::MAX_JSON_BODY_BYTES;
 use crate::routes::health::AnyJson;
 use crate::storage::catalog::{AppendRequest, CatalogRepository, CatalogStoreError};
 
@@ -553,6 +554,9 @@ fn service(state: &AppState) -> CatalogService {
 }
 
 fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ToolError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(ToolError::Invalid);
+    }
     serde_json::from_slice(body).map_err(|_| ToolError::Invalid)
 }
 
@@ -1143,3 +1147,26 @@ impl PartialSchema for HTTPValidationError {
 }
 
 impl ToSchema for HTTPValidationError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_body_rejects_bodies_over_the_size_guard() {
+        let oversized = Bytes::from(vec![b' '; MAX_JSON_BODY_BYTES + 1]);
+        assert_eq!(parse_body::<Value>(&oversized), Err(ToolError::Invalid));
+        let mut at_limit = vec![b' '; MAX_JSON_BODY_BYTES];
+        at_limit[..2].copy_from_slice(b"{}");
+        assert_eq!(
+            parse_body::<Value>(&Bytes::from(at_limit)).unwrap(),
+            json!({})
+        );
+    }
+
+    #[test]
+    fn parse_body_still_accepts_valid_json() {
+        let payload = Bytes::from_static(br#"{"a":1}"#);
+        assert_eq!(parse_body::<Value>(&payload).unwrap(), json!({"a": 1}));
+    }
+}

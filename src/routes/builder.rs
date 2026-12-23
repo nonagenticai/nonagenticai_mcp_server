@@ -81,6 +81,7 @@ use crate::builder::models::{
 use crate::builder::service::{BuilderError, BuilderService};
 use crate::catalog::ids::{Digest, Name, PositiveVersion, Uuid7};
 use crate::catalog::lifecycle::VersionStatus;
+use crate::routes::body::MAX_JSON_BODY_BYTES;
 use crate::routes::health::AnyJson;
 use crate::routes::tools::HTTPValidationError;
 use crate::sources::models::{
@@ -618,11 +619,17 @@ fn created(value: Value) -> Response {
 /// The stricter of the two: a body that is not the model is `422 invalid_request`. The message
 /// is fixed — never a serde message, which can echo the offending value.
 fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, BuilderError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(invalid_body());
+    }
     serde_json::from_slice(body).map_err(|_| invalid_body())
 }
 
 /// The reference's `body_of(..., optional=True)`: a blank body is `{}`.
 fn parse_optional_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, BuilderError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(invalid_body());
+    }
     if body.iter().all(u8::is_ascii_whitespace) {
         serde_json::from_str("{}").map_err(|_| invalid_body())
     } else {

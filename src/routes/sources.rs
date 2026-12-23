@@ -43,6 +43,7 @@ use crate::AppState;
 use crate::auth::{AuthPrincipal, Principal};
 use crate::catalog::ids::AuthorityId;
 use crate::catalog::models::Attribution;
+use crate::routes::body::MAX_JSON_BODY_BYTES;
 use crate::routes::health::AnyJson;
 use crate::routes::tools::HTTPValidationError;
 use crate::sources::models::{RevisionOnly, SourceCreate, SourceUpdate, SourceView, TokenUpdate};
@@ -351,6 +352,9 @@ fn actor(principal: &Principal) -> Attribution {
 }
 
 fn parse_body<T: DeserializeOwned>(body: &RawBody) -> Result<T, SourceError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(SourceError::Invalid);
+    }
     serde_json::from_slice(body).map_err(|_| SourceError::Invalid)
 }
 

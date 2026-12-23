@@ -28,6 +28,7 @@ use crate::AppState;
 use crate::auth::{AuthPrincipal, Principal};
 use crate::catalog::ids::AuthorityId;
 use crate::platform::seed::{SeedError, SeedSettings, ToolkitBundle, import_bundle};
+use crate::routes::body::MAX_JSON_BODY_BYTES;
 use crate::routes::health::AnyJson;
 
 /// A `/mcp/toolkits/import` refusal.
@@ -154,5 +155,8 @@ fn seed_settings(state: &AppState) -> Result<SeedSettings, ImportError> {
 }
 
 fn parse_body<T: DeserializeOwned>(body: &RawBody) -> Result<T, ImportError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(ImportError::Invalid);
+    }
     serde_json::from_slice(body).map_err(|_| ImportError::Invalid)
 }

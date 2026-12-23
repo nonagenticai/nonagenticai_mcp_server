@@ -3,6 +3,7 @@
 
 pub mod available;
 pub mod bindings;
+pub mod body;
 pub mod builder;
 pub mod fr_channel;
 pub mod health;
