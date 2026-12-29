@@ -155,6 +155,14 @@ impl TryFrom<&str> for Pointer {
     }
 }
 
+impl std::str::FromStr for Pointer {
+    type Err = CatalogError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
 /// A positive version: the reference's `int` in `1..=2147483647`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PositiveVersion(u32);
@@ -268,6 +276,14 @@ macro_rules! uuid_id {
             type Error = CatalogError;
 
             fn try_from(value: &str) -> Result<Self, Self::Error> {
+                Self::new(value)
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = CatalogError;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
                 Self::new(value)
             }
         }
