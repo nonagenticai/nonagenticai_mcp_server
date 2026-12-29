@@ -67,6 +67,14 @@ macro_rules! pattern_id {
             }
         }
 
+        impl std::str::FromStr for $name {
+            type Err = CatalogError;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                Self::new(value)
+            }
+        }
+
         impl From<$name> for String {
             fn from(value: $name) -> Self {
                 value.0

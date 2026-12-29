@@ -98,6 +98,14 @@ impl TryFrom<&str> for SpecPath {
     }
 }
 
+impl std::str::FromStr for SpecPath {
+    type Err = BuilderInputError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
 // ── bounded field deserializers ─────────────────────────────────────────────────────────────
 
 fn bounded_text<'de, D: Deserializer<'de>>(
